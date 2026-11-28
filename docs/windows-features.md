@@ -81,8 +81,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 
 | Windows feature | Status |
 |---|---|
-| Images and thumbnails (WIC, Shell) | no |
-| File tags and metadata (Property System) | no |
+| Images and thumbnails (WIC, Shell) | partial |
+| File tags and metadata (Property System) | yes |
 | System media transport controls (SMTC) | no |
 | Casting to devices (Miracast) | no |
 | Editing (`Windows.Media.Editing`) | no |

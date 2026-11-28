@@ -268,7 +268,7 @@ internal static class DesktopCommand
         return failed || wrongFrames > 0 ? 3 : 0;
     }
 
-    private static void SaveBmp(string path, in VideoFrame frame)
+    internal static void SaveBmp(string path, in VideoFrame frame)
     {
         var width = frame.Format.Width;
         var height = frame.Format.Height;

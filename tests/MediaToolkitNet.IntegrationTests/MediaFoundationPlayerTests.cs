@@ -36,7 +36,7 @@ public sealed class MediaPlayerFactAttribute : FactAttribute
 public unsafe class MediaFoundationPlayerTests
 {
     private static readonly TimeSpan Tolerance = TimeSpan.FromMilliseconds(200);
-    private static readonly (int R, int G, int B) Colour = (200, 100, 30);
+    internal static readonly (int R, int G, int B) Colour = (200, 100, 30);
 
     [MediaPlayerFact]
     public void AnOpenFileIsStoppedAtItsStartWithItsDuration()
@@ -269,7 +269,7 @@ public unsafe class MediaFoundationPlayerTests
         MediaToolkitNet.MediaToolkitNetBackends.Select(BackendCapabilities.Playback)?.Name.Should().NotBe("windows");
     }
 
-    private static string Movie(TestMedia media, int seconds = 2)
+    internal static string Movie(TestMedia media, int seconds = 2)
     {
         var path = media.PathTo($"movie{seconds}.mp4");
         var video = new VideoFormat(320, 240, PixelFormat.Bgra32, new Rational(25, 1));

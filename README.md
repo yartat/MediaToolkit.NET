@@ -667,6 +667,26 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Thumbnails and tags** come from the Windows shell, so whatever Explorer can show or edit works:
+
+```csharp
+ShellThumbnails.TryGet("movie.mp4", 256, (in VideoFrame picture) => Show(picture));   // BGRA, false when there is none
+
+var properties = ShellProperties.Read("song.m4a");                  // "System.Title", "System.Media.Duration", ...
+ShellProperties.Write("song.m4a", new Dictionary<string, object?>
+{
+    ["System.Title"] = "Title",
+    ["System.Music.Artist"] = new[] { "First", "Second" },
+    ["System.Comment"] = null,                                      // removes it
+});
+```
+
+Writing changes the file in place and is all or nothing: a value that is refused leaves the file as it was. A file type's
+handler may keep a value under another name (in MP4 the artist reads back as `System.Author`), and what can be written
+depends on the type; some take nothing. Tags were written on MP3, M4A, FLAC, WMA, WMV, MP4, MOV, JPEG, PNG and TIFF; Ogg, Opus,
+MKV, WebM, WAV, AAC, AVI, TS and GIF refused them. What is read and shown also depends on handlers other programs install.
+`tags` and `thumbnail` in the sample try them.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp

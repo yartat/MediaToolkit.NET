@@ -63,6 +63,7 @@ static int Usage()
     Console.Write(ReadCommand.Usage);
     Console.Write(DesktopCommand.Usage);
     Console.Write(DesktopCommand.WindowUsage);
+    Console.Write(ShellCommand.Usage);
     Console.Write(ProcessAudioCommand.Usage);
     return 1;
 }
@@ -85,6 +86,8 @@ static int Run(string[] args)
             "rec-audio" => RecordAudio(Seconds(args, 1, 3)),
             "rec-video" => RecordVideo(Seconds(args, 1, 3)),
             "desktop" => DesktopCommand.Run(args),
+            "tags" => ShellCommand.Tags(args),
+            "thumbnail" => ShellCommand.Thumbnail(args),
             "window" => DesktopCommand.RunWindow(args),
             "proc-audio" => ProcessAudioCommand.Run(args),
             "encoders" => ListEncoders(),
