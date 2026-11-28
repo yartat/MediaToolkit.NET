@@ -283,13 +283,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     {
         CreateDevice();
 
-        uint token;
-        void* manager;
-        HResult.ThrowIfFailed(MediaEngine.MFCreateDXGIDeviceManager(&token, &manager), "MFCreateDXGIDeviceManager");
-        _manager = new ComPtr(manager);
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, int>)Com.Slot(manager, MediaEngine.ManagerResetDevice))(manager, _device.Pointer, token),
-            "IMFDXGIDeviceManager::ResetDevice");
+        _manager = MediaEngine.CreateDeviceManager(_device.Pointer);
+        var manager = _manager.Pointer;
 
         _notify = MediaEngine.Notify.Create(OnEngineEvent);
 
@@ -325,13 +320,6 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         HResult.ThrowIfFailed(hr, "D3D11CreateDevice");
         _device = new ComPtr(device);
         _context = new ComPtr(context);
-
-        // The engine uses the device from its own threads.
-        if (HResult.Succeeded(Com.QueryInterface(device, MediaEngine.IidMultithread, out var multithread)))
-        {
-            ((delegate* unmanaged[Stdcall]<void*, int, int>)Com.Slot(multithread, MediaEngine.MultithreadSetProtected))(multithread, 1);
-            Com.Release(multithread);
-        }
     }
 
     // On a Media Foundation thread.

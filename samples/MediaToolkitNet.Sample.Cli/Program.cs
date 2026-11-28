@@ -46,6 +46,8 @@ static int Usage()
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
           wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
                                        seconds in each mode and plays a quiet tone in each (Windows only)
+          mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
+                                       processor time (Windows only)
           mf-play <file|URL> [seconds] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
@@ -95,6 +97,7 @@ static int Run(string[] args)
             "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
             "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10)),
             "gst-play" => PlayWithGStreamer(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-mix" => MixWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
@@ -1040,6 +1043,54 @@ static int WasapiModes(int seconds)
                 Console.WriteLine($"  {mode}: {ex.Message}");
             }
         }
+    }
+
+    return 0;
+}
+
+static int BenchmarkMediaFoundation(string input, int? width)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("Media Foundation is Windows only.");
+        return 2;
+    }
+
+    var output = Path.Combine(Path.GetTempPath(), $"mtn-bench-{Environment.ProcessId}.mp4");
+    var request = new MediaToolkitNet.Abstractions.Transcoding.TranscodeRequest(output)
+    {
+        Inputs = [input],
+        Streams =
+        [
+            MediaToolkitNet.Abstractions.Transcoding.OutputStream.Video(
+                MediaToolkitNet.Abstractions.Transcoding.StreamSource.First(MediaToolkitNet.Abstractions.Transcoding.MediaStreamKind.Video),
+                new MediaToolkitNet.Abstractions.Transcoding.VideoOutputSettings { Width = width }),
+        ],
+    };
+
+    try
+    {
+        // Twice each, so that what the first run loads does not count against the path that happens to go first.
+        foreach (var direct3D in new[] { false, true, false, true })
+        {
+            var transcoder = new MediaFoundationTranscoder(direct3D: direct3D);
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var before = process.TotalProcessorTime;
+            var result = transcoder.RunAsync(request).GetAwaiter().GetResult();
+            process.Refresh();
+            var processor = process.TotalProcessorTime - before;
+            Console.WriteLine(
+                $"{(direct3D ? "graphics card" : "memory       ")}: {result.Elapsed.TotalSeconds:0.00} s for {result.Duration.TotalSeconds:0.0} s of video, " +
+                $"{processor.TotalSeconds:0.00} s of processor time, {transcoder.Direct3DFrames} frames as textures");
+            foreach (var warning in result.Warnings)
+            {
+                Console.WriteLine($"  {warning.Message}");
+            }
+        }
+    }
+    finally
+    {
+        File.Delete(output);
     }
 
     return 0;

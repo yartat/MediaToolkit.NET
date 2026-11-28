@@ -35,10 +35,28 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(200);
 
     private readonly bool _hardware;
+    private readonly bool _direct3D;
 
     /// <summary>Creates a transcoder.</summary>
     /// <param name="hardwareEncoders">Whether to let hardware encoders take the job; they are used when present.</param>
-    public MediaFoundationTranscoder(bool hardwareEncoders = true) => _hardware = hardwareEncoders;
+    /// <param name="direct3D">
+    /// Whether to give Media Foundation a Direct3D 11 device, so that the decoder, the scaler and a hardware encoder hand
+    /// pictures to each other on the graphics card. It is faster and costs far less processor time, and it is off unless
+    /// asked for: on a machine with an Intel and an NVIDIA GPU the process crashed inside the Intel media driver while such
+    /// jobs ran beside a <see cref="MediaFoundationPlayer"/>. Without a usable device, or for a picture larger than hardware
+    /// encoders take, the job runs in memory and says so in a warning.
+    /// </param>
+    public MediaFoundationTranscoder(bool hardwareEncoders = true, bool direct3D = false)
+    {
+        _hardware = hardwareEncoders;
+        _direct3D = direct3D;
+    }
+
+    /// <summary>
+    /// How many video frames of the job that finished last came out of the decoder and scaler as Direct3D textures; zero
+    /// when they were in memory. Not meaningful while several jobs run on one transcoder.
+    /// </summary>
+    public int Direct3DFrames { get; private set; }
 
     /// <inheritdoc />
     public string Backend => MediaFoundationDeviceEnumerator.BackendName;
@@ -434,22 +452,71 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         MfApi.Startup();
         var clock = Stopwatch.StartNew();
         using var partial = PartialOutput.Begin(request.Output);
-        var written = Transcode(request.Inputs[0], partial.Path, plan, progress, cancellation, clock);
+        var warnings = plan.Issues.Where(i => i.Severity == TranscodeIssueSeverity.Warning).ToList();
+
+        ComPtr device = default;
+        ComPtr manager = default;
+        TimeSpan written;
+        try
+        {
+            // Past the largest picture a hardware encoder takes, a software one is used, and reading its pictures back from
+            // the card made the job up to twice as slow as keeping them in memory.
+            var limit = plan.Video?.Codec == MediaCodec.Hevc ? 8192 : 4096;
+            if (_direct3D && plan.Video is { } picture && Math.Max(picture.Width, picture.Height) > limit)
+            {
+                warnings.Add(new TranscodeIssue(
+                    TranscodeIssueSeverity.Warning,
+                    $"{picture.Width}x{picture.Height} is past the {limit} that hardware {picture.Codec} encoders take, so the pictures stay in memory"));
+            }
+            else if (_direct3D && plan.Video is not null)
+            {
+                try
+                {
+                    device = CreateDevice();
+                    manager = MediaEngine.CreateDeviceManager(device.Pointer);
+                }
+                catch (MediaToolkitNetException ex)
+                {
+                    warnings.Add(new TranscodeIssue(TranscodeIssueSeverity.Warning, $"no usable Direct3D 11 device, the pictures stay in memory: {ex.Message}"));
+                }
+            }
+
+            written = Transcode(request.Inputs[0], partial.Path, plan, manager.Pointer, progress, cancellation, clock);
+        }
+        finally
+        {
+            manager.Dispose();
+            device.Dispose();
+        }
 
         // The writer is released by now, so the file is closed and can be moved.
         partial.Commit();
-        return new TranscodeResult(request.Output, written, clock.Elapsed, plan.Issues.Where(i => i.Severity == TranscodeIssueSeverity.Warning).ToList());
+        return new TranscodeResult(request.Output, written, clock.Elapsed, warnings);
+    }
+
+    // A hardware device only: the software rasteriser would be slower than staying in memory.
+    private static ComPtr CreateDevice()
+    {
+        void* device = null;
+        int level;
+        HResult.ThrowIfFailed(
+            Dxgi.D3D11CreateDevice(
+                null, MediaEngine.DriverTypeHardware, 0, Dxgi.CreateDeviceBgraSupport | MediaEngine.CreateDeviceVideoSupport,
+                null, 0, Dxgi.SdkVersion, &device, &level, null),
+            "D3D11CreateDevice");
+        return new ComPtr(device);
     }
 
     private TimeSpan Transcode(
-        string input, string output, Plan plan, IProgress<TranscodeProgress>? progress, CancellationToken cancellation, Stopwatch clock)
+        string input, string output, Plan plan, void* manager, IProgress<TranscodeProgress>? progress, CancellationToken cancellation,
+        Stopwatch clock)
     {
         ComPtr reader = default;
         ComPtr writer = default;
         try
         {
-            reader = OpenReader(input, plan.Video is not null);
-            writer = OpenWriter(output);
+            reader = OpenReader(input, plan.Video is not null, manager);
+            writer = OpenWriter(output, manager);
             HResult.ThrowIfFailed(Mf.SetStreamSelection(reader.Pointer, MfApi.AllStreams, selected: false), "IMFSourceReader::SetStreamSelection");
 
             var states = new Dictionary<uint, StreamState>();
@@ -476,7 +543,8 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                 length = TimeSpan.Zero;
             }
 
-            var position = Pump(reader.Pointer, writer.Pointer, states, plan, length, progress, cancellation, clock);
+            var position = Pump(reader.Pointer, writer.Pointer, states, plan, length, progress, cancellation, clock, out var textures);
+            Direct3DFrames = textures;
             HResult.ThrowIfFailed(Mf.FinalizeWriter(writer.Pointer), "IMFSinkWriter::Finalize");
             progress?.Report(new TranscodeProgress(position, position, clock.Elapsed));
             return position;
@@ -490,8 +558,9 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
     private static TimeSpan Pump(
         void* reader, void* writer, Dictionary<uint, StreamState> states, Plan plan, TimeSpan length,
-        IProgress<TranscodeProgress>? progress, CancellationToken cancellation, Stopwatch clock)
+        IProgress<TranscodeProgress>? progress, CancellationToken cancellation, Stopwatch clock, out int textures)
     {
+        textures = 0;
         var start = plan.Start.Ticks;
         var end = plan.End?.Ticks ?? long.MaxValue;
         var active = states.Count;
@@ -538,6 +607,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     continue;
                 }
 
+                if (state.IsVideo && Mf.IsTexture(sample))
+                {
+                    textures++;
+                }
+
                 var shifted = Math.Max(0, time - start);
                 HResult.ThrowIfFailed(Mf.SetSampleTime(sample, shifted), "IMFSample::SetSampleTime");
                 HResult.ThrowIfFailed(Mf.WriteSample(writer, state.WriterIndex, sample), "IMFSinkWriter::WriteSample");
@@ -561,7 +635,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         return TimeSpan.FromTicks(position);
     }
 
-    private static ComPtr OpenReader(string input, bool scaleVideo)
+    private static ComPtr OpenReader(string input, bool scaleVideo, void* manager)
     {
         void* attributes;
         HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 2), "MFCreateAttributes");
@@ -569,6 +643,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         {
             // Without these the reader decodes to the picture's own size and rate.
             Mf.SetUint32(attributes, WinGuids.EnableAdvancedVideoProcessing, scaleVideo ? 1u : 0u);
+            if (manager is not null)
+            {
+                HResult.ThrowIfFailed(Mf.SetUnknown(attributes, WinGuids.ReadWriteD3DManager, manager), "SetUnknown(D3D manager)");
+            }
+
             void* reader;
             HResult.ThrowIfFailed(MfApi.MFCreateSourceReaderFromURL(input, attributes, &reader), $"MFCreateSourceReaderFromURL({input})");
             return new ComPtr(reader);
@@ -579,7 +658,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
     }
 
-    private ComPtr OpenWriter(string output)
+    private ComPtr OpenWriter(string output, void* manager)
     {
         void* attributes;
         HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 2), "MFCreateAttributes");
@@ -587,6 +666,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         {
             Mf.SetUint32(attributes, WinGuids.EnableHardwareTransforms, _hardware ? 1u : 0u);
             Mf.SetUint32(attributes, WinGuids.DisableThrottling, 1);
+            if (manager is not null)
+            {
+                HResult.ThrowIfFailed(Mf.SetUnknown(attributes, WinGuids.ReadWriteD3DManager, manager), "SetUnknown(D3D manager)");
+            }
+
             void* writer;
             HResult.ThrowIfFailed(MfApi.MFCreateSinkWriterFromURL(output, null, attributes, &writer), "MFCreateSinkWriterFromURL");
             return new ComPtr(writer);

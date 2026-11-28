@@ -660,6 +660,13 @@ How short a period is depends on the driver, and a driver may offer short period
 Loopback exists in shared mode only. `wasapi-modes` in the sample shows what the default endpoints offer and plays a tone in
 each mode.
 
+**Transcoding on the graphics card.** `new MediaFoundationTranscoder(direct3D: true)` gives Media Foundation a Direct3D 11
+device, so that decoder, scaler and encoder pass pictures to each other without copying them to memory. On one machine a 4K
+clip scaled to 720p took 4.4 s instead of 10.8 to 13.4 s, and about 5.5 s of processor time instead of 73 to 94 s. It is off by
+default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media driver several times while such jobs ran
+beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
+`mf-bench <file> [width]` in the sample compares the two.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp

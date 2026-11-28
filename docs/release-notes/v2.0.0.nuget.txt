@@ -17,7 +17,7 @@ ADDED TO MediaToolkitNet.Mpv: the node API (MpvNode, GetPropertyNode, SetPropert
 GetTracks, GetChapters and GetMetadata, ObserveProperty, GetCommands and HasCommand/HasOption, Failed for a file mpv could not play, AddHook (mpv hooks), CommandNodeAsync and CommandAsync (asynchronous commands), Open(Stream) and
 RegisterStreamProtocol (stream_cb), and TakeScreenshot (mpv's screenshot-raw).
 
-ADDED TO MediaToolkitNet.Windows: WasapiMode (exclusive mode and IAudioClient3 low latency for capture and playback), DesktopCapture (DXGI Desktop Duplication), GraphicsCapture (window and monitor capture
+ADDED TO MediaToolkitNet.Windows: MediaFoundationTranscoder(direct3D: true) to transcode on the graphics card, WasapiMode (exclusive mode and IAudioClient3 low latency for capture and playback), DesktopCapture (DXGI Desktop Duplication), GraphicsCapture (window and monitor capture
 with Windows.Graphics.Capture), WasapiCapture.ForProcess (the sound of one process), AudioEndpointVolume, AudioSession and
 AudioDeviceNotifications, camera controls on MediaFoundationVideoCapture, and MediaFoundationProber and
 MediaFoundationTranscoder, and MediaFoundationPlayer (Media Engine; Windows plays the sound, frames come back as BGRA,
@@ -42,6 +42,7 @@ FIXED in MediaToolkitNet.GStreamer: a trimming transcode that now and then faile
 a prober that now and then lost the language and title of a subtitle track.
 
 KNOWN LIMITS
+- MediaFoundationTranscoder(direct3D: true) is off by default: it crashed inside the Intel media driver on one machine.
 - WASAPI exclusive and low-latency modes were tried on one machine; exclusive output was checked by ear only.
 - GStreamer changes to a playing pipeline are low level; only adding and removing a tee branch was tried.
 - Reconfigure accepts only options FFmpeg marks as changeable at run time; FFmpeg 9.1 crashes on the others, so they

@@ -64,6 +64,32 @@ internal static unsafe partial class MediaEngine
     public static partial int MFCreateDXGIDeviceManager(uint* resetToken, void** manager);
 
     /// <summary>
+    /// Makes a device safe for Media Foundation's threads and puts it into a new DXGI device manager, which is what the
+    /// Media Engine, the source reader and the sink writer take a device in.
+    /// </summary>
+    public static ComPtr CreateDeviceManager(void* device)
+    {
+        if (HResult.Succeeded(Com.QueryInterface(device, IidMultithread, out var multithread)))
+        {
+            ((delegate* unmanaged[Stdcall]<void*, int, int>)Com.Slot(multithread, MultithreadSetProtected))(multithread, 1);
+            Com.Release(multithread);
+        }
+
+        uint token;
+        void* manager;
+        HResult.ThrowIfFailed(MFCreateDXGIDeviceManager(&token, &manager), "MFCreateDXGIDeviceManager");
+        var owner = new ComPtr(manager);
+        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, uint, int>)Com.Slot(manager, ManagerResetDevice))(manager, device, token);
+        if (HResult.Failed(hr))
+        {
+            owner.Dispose();
+            HResult.ThrowIfFailed(hr, "IMFDXGIDeviceManager::ResetDevice");
+        }
+
+        return owner;
+    }
+
+    /// <summary>
     /// The engine's callback, a COM object this library implements: a struct whose first field is a vtable of four
     /// <c>[UnmanagedCallersOnly]</c> functions, as in the process loopback activation handler. The handle to the managed
     /// receiver goes when the last reference does.

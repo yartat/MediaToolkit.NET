@@ -220,6 +220,7 @@ public static unsafe class Mf
     private const int SampleSetSampleDuration = 38;
     private const int SampleGetSampleTime = 35;
     private const int SampleGetBufferCount = 39;
+    private const int SampleGetBufferByIndex = 40;
     private const int SampleConvertToContiguousBuffer = 41;
     private const int SampleAddBuffer = 42;
 
@@ -505,6 +506,25 @@ public static unsafe class Mf
         ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, WriterFinalize))(self);
 
     // ----------------------------------------------------------- sample/buffer
+
+    /// <summary>Whether the sample's first buffer is a Direct3D surface rather than ordinary memory.</summary>
+    public static bool IsTexture(void* sample)
+    {
+        void* buffer;
+        if (HResult.Failed(((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(sample, SampleGetBufferByIndex))(sample, 0, &buffer)))
+        {
+            return false;
+        }
+
+        var texture = HResult.Succeeded(Com.QueryInterface(buffer, WinGuids.IMFDXGIBuffer, out var surface));
+        if (texture)
+        {
+            Com.Release(surface);
+        }
+
+        Com.Release(buffer);
+        return texture;
+    }
 
     /// <summary>IMFSample::SetSampleTime, in 100-nanosecond units.</summary>
     public static int SetSampleTime(void* self, long time) =>

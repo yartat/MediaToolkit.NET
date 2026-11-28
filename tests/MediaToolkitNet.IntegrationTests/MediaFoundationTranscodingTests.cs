@@ -35,6 +35,30 @@ public sealed class MediaFoundationFactAttribute : FactAttribute
 }
 
 /// <summary>
+/// The transcoder on the graphics card runs only when asked for, with <c>MEDIATOOLKITNET_GPU_TESTS=1</c>: beside the player
+/// tests it has crashed the test host inside a graphics driver.
+/// </summary>
+internal static class GraphicsCardTests
+{
+    public static string? SkipReason =>
+        Environment.GetEnvironmentVariable("MEDIATOOLKITNET_GPU_TESTS") == "1" ? null : "set MEDIATOOLKITNET_GPU_TESTS=1 to run";
+}
+
+/// <summary>A <see cref="MediaFoundationFactAttribute"/> for <see cref="GraphicsCardTests"/>.</summary>
+public sealed class GraphicsCardFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="GraphicsCardFactAttribute"/> class.</summary>
+    public GraphicsCardFactAttribute() => Skip = new MediaFoundationFactAttribute().Skip ?? GraphicsCardTests.SkipReason;
+}
+
+/// <summary>A theory with the same conditions as <see cref="GraphicsCardFactAttribute"/>.</summary>
+public sealed class GraphicsCardTheoryAttribute : TheoryAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="GraphicsCardTheoryAttribute"/> class.</summary>
+    public GraphicsCardTheoryAttribute() => Skip = new MediaFoundationFactAttribute().Skip ?? GraphicsCardTests.SkipReason;
+}
+
+/// <summary>
 /// The Media Foundation prober and transcoder. Their output is read back with the FFmpeg prober, so what
 /// they claim to have written is checked by something that did not write it, and every setting is given a
 /// value the input does not already have.
@@ -300,6 +324,53 @@ public class MediaFoundationTranscodingTests
 
         seen.Should().NotBeEmpty();
         seen[^1].Fraction.Should().BeGreaterThan(0.9);
+    }
+
+    [GraphicsCardTheory]
+    [InlineData(MediaCodec.H264, 320, 240)]
+    [InlineData(MediaCodec.H264, 160, 120)]
+    [InlineData(MediaCodec.Hevc, 480, 270)]
+    public async Task ThePicturesStayOnTheGraphicsCardAndLookTheSame(MediaCodec codec, int width, int height)
+    {
+        using var media = new TestMedia();
+        var source = MakeSource(media);
+        var settings = new VideoOutputSettings(codec) { Width = width, Height = height, BitrateBitsPerSecond = 4_000_000 };
+        var onCard = new MediaFoundationTranscoder(direct3D: true);
+        var inMemory = new MediaFoundationTranscoder();
+        var first = media.PathTo("card.mp4");
+        var second = media.PathTo("memory.mp4");
+
+        await onCard.RunAsync(Video(source, settings) with { Output = first });
+        await inMemory.RunAsync(Video(source, settings) with { Output = second });
+
+        onCard.Direct3DFrames.Should().Be(50, "two seconds at 25 frames a second, every one of them a texture");
+        inMemory.Direct3DFrames.Should().Be(0);
+
+        var card = Decode(media, first);
+        var memory = Decode(media, second);
+        card.Length.Should().Be(memory.Length).And.Be(50 * width * height * 3 / 2);
+        card.Zip(memory, (a, b) => Math.Abs(a - b)).Average().Should().BeLessThan(6, "both paths scale and encode the same pictures");
+    }
+
+    [GraphicsCardFact]
+    public async Task APictureNoHardwareEncoderTakesStaysInMemoryAndSaysSo()
+    {
+        using var media = new TestMedia();
+        var source = MakeSource(media);
+        var transcoder = new MediaFoundationTranscoder(direct3D: true);
+        var request = Video(source, new VideoOutputSettings(MediaCodec.H264) { Width = 4098, Height = 128 }) with { Output = media.PathTo("wide.mp4") };
+
+        var result = await transcoder.RunAsync(request);
+
+        transcoder.Direct3DFrames.Should().Be(0, "hardware H.264 stops at 4096, and a software encoder fed from the card is slower than memory");
+        result.Warnings.Should().Contain(w => w.Message.Contains("4096"));
+    }
+
+    private static byte[] Decode(TestMedia media, string video)
+    {
+        var raw = media.PathTo(Path.GetFileNameWithoutExtension(video) + ".yuv");
+        FfmpegProgram.Run($"-i \"{video}\" -f rawvideo -pix_fmt yuv420p \"{raw}\"");
+        return File.ReadAllBytes(raw);
     }
 
     private static TranscodeRequest Video(string input, VideoOutputSettings settings) => new("o.mp4")

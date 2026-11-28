@@ -54,8 +54,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Recording from your own frames | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC (MJPEG and PCM are mapped, not checked separately) |
 | Hardware encoders | partial | enabled, but which encoder ran is not visible and cannot be chosen |
 | Listing MFTs (the system's codecs) | no | used internally to check that an encoder exists |
-| Hardware decoding with D3D11 (DXVA), zero copy | no | |
-| GPU video processor (scaling, colour, deinterlacing) | no | |
+| Hardware decoding with D3D11 (DXVA), zero copy | partial | transcoder only, `direct3D: true`, off by default (see its crashes); no textures for callers |
+| GPU video processor (scaling, colour, deinterlacing) | partial | scaling and colour in the transcoder with `direct3D: true`; deinterlacing not checked |
 | Fragmented MP4 | no | |
 | Network sources (HTTP, RTSP) | no | neither implemented nor tried |
 
@@ -93,5 +93,6 @@ Speech synthesis, speech recognition and OCR are left out: they are not media in
 
 1. ~~A player on the MF Media Engine~~ done (see Playback).
 2. ~~Exclusive mode and `IAudioClient3` for low latency~~ done (see Audio).
-3. The D3D11 hardware path: decoding and video processor without copies. Large, buys speed.
+3. The D3D11 hardware path: decoding and video processor without copies. Large, buys speed. In the transcoder, behind
+   `direct3D: true`, until the driver crashes are understood.
 4. Cursor and dirty rectangles in `DesktopCapture`. Small.

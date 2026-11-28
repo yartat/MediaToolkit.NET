@@ -39,6 +39,12 @@ public static class WinGuids
     /// <summary>CLSID_MMDeviceEnumerator.</summary>
     public static readonly Guid MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
 
+    /// <summary>MF_SOURCE_READER_D3D_MANAGER; MF_SINK_WRITER_D3D_MANAGER is the same GUID.</summary>
+    public static readonly Guid ReadWriteD3DManager = new("ec822da2-e1e9-4b29-a0d8-563c719f5269");
+
+    /// <summary>IID_IMFDXGIBuffer.</summary>
+    public static readonly Guid IMFDXGIBuffer = new("e7174cfa-1c9e-48b1-8866-626226bfc258");
+
     /// <summary>IID_IAudioClient.</summary>
     public static readonly Guid IAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
 
