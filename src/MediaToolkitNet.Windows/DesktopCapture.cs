@@ -94,7 +94,10 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     /// Whether to draw the mouse pointer into the picture. A moving pointer then makes frames too, and moves are reported as
     /// changed areas, since a copy of pixels would take the drawn pointer along.
     /// </param>
-    /// <exception cref="NotSupportedException">The pointer was asked for on a monitor that is rotated.</exception>
+    /// <exception cref="NotSupportedException">
+    /// The pointer was asked for on a monitor that is rotated. A monitor rotated later ends the capture the same way, through
+    /// <see cref="Failed"/>; once it is upright again, <see cref="Stop"/> and <see cref="Start"/> go on.
+    /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">There is no such monitor.</exception>
     /// <exception cref="MediaToolkitNetException">The duplication could not be made, for instance with no desktop.</exception>
     public DesktopCapture(int outputIndex = 0, int frameRate = 30, bool captureCursor = false)
@@ -116,12 +119,6 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
             // DXGI_OUTDUPL_DESC: DXGI_MODE_DESC (Width 0, Height 4, ...), Rotation 28, DesktopImageInSystemMemory 32.
             Format = new VideoFormat((int)description[0], (int)description[1], PixelFormat.Bgra32, frameRate);
-
-            // DXGI_MODE_ROTATION: 1 is upright. The pointer's position is on the rotated desktop, the picture is not rotated.
-            if (captureCursor && description[7] > 1)
-            {
-                throw new NotSupportedException("the pointer cannot be drawn on a rotated monitor");
-            }
         }
         catch
         {
@@ -477,6 +474,17 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         _context = new ComPtr(context);
     }
 
+    // DXGI_OUTDUPL_DESC.Rotation (offset 28) is a DXGI_MODE_ROTATION: 1 is upright, 0 is not said.
+    private bool IsRotated()
+    {
+        var description = stackalloc uint[9];
+        HResult.ThrowIfFailed(
+            ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetDesc))(
+                _duplication.Pointer, description),
+            "IDXGIOutputDuplication::GetDesc");
+        return description[7] > 1;
+    }
+
     // False, only when waiting is allowed, for the refusals that pass: the secure desktop is up (E_ACCESSDENIED), the
     // session is disconnected, or the display mode is still changing.
     private bool Duplicate(bool mayWait)
@@ -506,6 +514,20 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
         HResult.ThrowIfFailed(hr, "IDXGIOutput1::DuplicateOutput");
         _duplication = new ComPtr(duplication);
+
+        // The pointer's position is on the rotated desktop and the picture is not rotated, so it would be drawn elsewhere.
+        // Asked of every duplication, since a monitor can be turned under a running capture.
+        if (_drawPointer && IsRotated())
+        {
+            _duplication.Dispose();
+            const string refusal = "the pointer cannot be drawn on a rotated monitor";
+
+            // To the constructor's caller it is something not supported; to a running capture, a failure it reports.
+            throw mayWait
+                ? new MediaToolkitNetException(BackendName, refusal, 0)
+                : new NotSupportedException(refusal);
+        }
+
         return true;
     }
 
