@@ -682,6 +682,13 @@ capture.Start();
 capture.TryGrab(TimeSpan.FromSeconds(1), (in VideoFrame frame) => Screenshot(frame));   // or pull one frame (not while running)
 ```
 
+For each frame `DirtyRectangles` and `MoveRectangles` say what changed since the one before (apply the moves first), so
+that a screen sharer sends or encodes only that. The first frame is changed all over. A change that comes sooner than the
+frame rate allows is held back until it is due and added to what follows. `new DesktopCapture(captureCursor: true)` draws
+the mouse pointer into the picture, makes a frame when only the pointer moves and reports moves as changed areas;
+`PointerPosition` says where the pointer is. A process can duplicate one monitor only once at a time.
+`desktop 0 5 --cursor` in the sample shows the figures.
+
 **Window and monitor capture** (`GraphicsCapture`, Windows.Graphics.Capture, Windows 10 version 1903 or later) takes the picture of
 one window straight from the compositor: it works while other windows cover it and for windows drawn with DirectX, which a
 screen grab gets wrong. It is an `IVideoCapture` that delivers BGRA frames, can draw the mouse pointer into them, can switch

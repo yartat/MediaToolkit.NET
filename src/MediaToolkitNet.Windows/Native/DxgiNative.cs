@@ -22,6 +22,12 @@ public static unsafe partial class Dxgi
     /// <summary><c>DXGI_ERROR_ACCESS_LOST</c>: the duplication is no longer valid (a mode change, the secure desktop).</summary>
     public const int ErrorAccessLost = unchecked((int)0x887A0026);
 
+    /// <summary><c>DXGI_ERROR_MODE_CHANGE_IN_PROGRESS</c>.</summary>
+    public const int ErrorModeChangeInProgress = unchecked((int)0x887A0025);
+
+    /// <summary><c>DXGI_ERROR_SESSION_DISCONNECTED</c>.</summary>
+    public const int ErrorSessionDisconnected = unchecked((int)0x887A0028);
+
     /// <summary><c>DXGI_ERROR_NOT_FOUND</c>: the end of an enumeration.</summary>
     public const int ErrorNotFound = unchecked((int)0x887A0002);
 
@@ -61,10 +67,17 @@ public static unsafe partial class Dxgi
 
     internal const int Output1DuplicateOutput = 22;
 
-    // IDXGIOutputDuplication: GetDesc 7, AcquireNextFrame 8, ReleaseFrame 14.
+    // IDXGIOutputDuplication: GetDesc 7, AcquireNextFrame 8, GetFrameDirtyRects 9, GetFrameMoveRects 10,
+    // GetFramePointerShape 11, ReleaseFrame 14.
     internal const int DuplicationGetDesc = 7;
 
     internal const int DuplicationAcquireNextFrame = 8;
+
+    internal const int DuplicationGetFrameDirtyRects = 9;
+
+    internal const int DuplicationGetFrameMoveRects = 10;
+
+    internal const int DuplicationGetFramePointerShape = 11;
 
     internal const int DuplicationReleaseFrame = 14;
 

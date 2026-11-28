@@ -42,7 +42,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 |---|---|---|
 | Monitor through Desktop Duplication | yes | `DesktopCapture` |
 | Window or monitor through Windows.Graphics.Capture | yes | `GraphicsCapture`, with cursor and border; hiding the border is untested |
-| Cursor and dirty rectangles in Desktop Duplication | no | |
+| Cursor and dirty rectangles in Desktop Duplication | yes | `DirtyRectangles`, `MoveRectangles`, `PointerPosition`, `captureCursor`; no drawn pointer on rotated monitors |
 | HDR and 10 bit | no | BGRA8 only |
 
 ## Files and codecs (Media Foundation)
@@ -95,4 +95,4 @@ Speech synthesis, speech recognition and OCR are left out: they are not media in
 2. ~~Exclusive mode and `IAudioClient3` for low latency~~ done (see Audio).
 3. The D3D11 hardware path: decoding and video processor without copies. Large, buys speed. In the transcoder, behind
    `direct3D: true`, until the driver crashes are understood.
-4. Cursor and dirty rectangles in `DesktopCapture`. Small.
+4. ~~Cursor and dirty rectangles in `DesktopCapture`~~ done (see Screen capture).

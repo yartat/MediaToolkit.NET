@@ -17,7 +17,7 @@ ADDED TO MediaToolkitNet.Mpv: the node API (MpvNode, GetPropertyNode, SetPropert
 GetTracks, GetChapters and GetMetadata, ObserveProperty, GetCommands and HasCommand/HasOption, Failed for a file mpv could not play, AddHook (mpv hooks), CommandNodeAsync and CommandAsync (asynchronous commands), Open(Stream) and
 RegisterStreamProtocol (stream_cb), and TakeScreenshot (mpv's screenshot-raw).
 
-ADDED TO MediaToolkitNet.Windows: MediaFoundationTranscoder(direct3D: true) to transcode on the graphics card, WasapiMode (exclusive mode and IAudioClient3 low latency for capture and playback), DesktopCapture (DXGI Desktop Duplication), GraphicsCapture (window and monitor capture
+ADDED TO MediaToolkitNet.Windows: MediaFoundationTranscoder(direct3D: true) to transcode on the graphics card, WasapiMode (exclusive mode and IAudioClient3 low latency for capture and playback), DesktopCapture (DXGI Desktop Duplication, with changed areas and the mouse pointer), GraphicsCapture (window and monitor capture
 with Windows.Graphics.Capture), WasapiCapture.ForProcess (the sound of one process), AudioEndpointVolume, AudioSession and
 AudioDeviceNotifications, camera controls on MediaFoundationVideoCapture, and MediaFoundationProber and
 MediaFoundationTranscoder, and MediaFoundationPlayer (Media Engine; Windows plays the sound, frames come back as BGRA,

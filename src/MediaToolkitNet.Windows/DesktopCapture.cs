@@ -4,6 +4,7 @@
 #endregion
 
 using System.Diagnostics;
+using System.Drawing;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
 using MediaToolkitNet.Abstractions.Capture;
@@ -27,13 +28,14 @@ public sealed record DesktopOutput(int Index, string Name, int X, int Y, int Wid
 /// <summary>
 /// Captures a monitor with the Desktop Duplication API (DXGI 1.2): frames of what the monitor shows, as BGRA, taken
 /// from the GPU without a screen grab through GDI. A frame arrives when the desktop changes, so a still desktop
-/// delivers one frame at the start and then nothing until something moves; the mouse pointer is not in the picture.
+/// delivers one frame at the start and then nothing until something moves. The mouse pointer is in the picture only when
+/// asked for. What changed since the frame before is in <see cref="DirtyRectangles"/> and <see cref="MoveRectangles"/>.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The duplication is lost when the display mode changes or the secure desktop (the lock screen, a UAC prompt) takes
-/// over; the capture then makes a new one on its own. A process may hold a few duplications of one output at a time,
-/// and a session without a desktop (a service, a locked remote session) has none.
+/// over; the capture then makes a new one on its own, waiting without frames while Windows refuses it. A process can duplicate one monitor only once at a time, Windows
+/// limits how many processes can, and a session without a desktop (a service, a locked remote session) has none.
 /// </para>
 /// <para>
 /// A monitor set to a rotation other than 0 delivers its picture as the display scans it out, which is rotated.
@@ -62,16 +64,45 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     private TimeSpan _lastDelivered = TimeSpan.MinValue;
     private bool _disposed;
 
+    private readonly bool _drawPointer;
+    private readonly DesktopChanges _changes = new();
+
+    // A picture that has not been handed over yet, and whether the next one has to count as changed all over.
+    private bool _pending;
+    private bool _whole = true;
+    private Size _size;
+    private byte[] _metadata = [];
+    private byte[] _composed = [];
+
+    // The pointer: where its shape's top left corner is, its shape, and the area it covers when it is drawn.
+    private Point _pointer;
+    private bool _pointerVisible;
+    private byte[] _shape = [];
+    private int _shapeType;
+    private int _shapeWidth;
+    private int _shapeHeight;
+    private int _shapePitch;
+    private Rectangle _pointerArea;
+
     /// <summary>Opens a duplication of one monitor.</summary>
     /// <param name="outputIndex">Which monitor, as numbered by <see cref="GetOutputs"/>.</param>
-    /// <param name="frameRate">The most frames a second delivered; a frame that comes sooner than that is dropped.</param>
+    /// <param name="frameRate">
+    /// The most frames a second delivered. A change that comes sooner than that is held back until it is due, together with
+    /// whatever follows it.
+    /// </param>
+    /// <param name="captureCursor">
+    /// Whether to draw the mouse pointer into the picture. A moving pointer then makes frames too, and moves are reported as
+    /// changed areas, since a copy of pixels would take the drawn pointer along.
+    /// </param>
+    /// <exception cref="NotSupportedException">The pointer was asked for on a monitor that is rotated.</exception>
     /// <exception cref="ArgumentOutOfRangeException">There is no such monitor.</exception>
     /// <exception cref="MediaToolkitNetException">The duplication could not be made, for instance with no desktop.</exception>
-    public DesktopCapture(int outputIndex = 0, int frameRate = 30)
+    public DesktopCapture(int outputIndex = 0, int frameRate = 30, bool captureCursor = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(outputIndex);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameRate);
         _outputIndex = outputIndex;
+        _drawPointer = captureCursor;
         _interval = TimeSpan.FromSeconds(1.0 / frameRate);
 
         try
@@ -85,6 +116,12 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
             // DXGI_OUTDUPL_DESC: DXGI_MODE_DESC (Width 0, Height 4, ...), Rotation 28, DesktopImageInSystemMemory 32.
             Format = new VideoFormat((int)description[0], (int)description[1], PixelFormat.Bgra32, frameRate);
+
+            // DXGI_MODE_ROTATION: 1 is upright. The pointer's position is on the rotated desktop, the picture is not rotated.
+            if (captureCursor && description[7] > 1)
+            {
+                throw new NotSupportedException("the pointer cannot be drawn on a rotated monitor");
+            }
         }
         catch
         {
@@ -116,6 +153,28 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     /// <inheritdoc />
     public event VideoFrameHandler? FrameCaptured;
+
+    /// <summary>
+    /// The areas that changed since the frame before, for the frame being handled (valid until the next one). The first
+    /// frame, and the first after the duplication was lost, reports the whole picture. Apply
+    /// <see cref="MoveRectangles"/> before these. All are places in the picture as delivered, rotated monitor or not.
+    /// </summary>
+    public IReadOnlyList<Rectangle> DirtyRectangles { get; private set; } = [];
+
+    /// <summary>
+    /// The blocks that moved since the frame before, which a consumer keeping its own copy can move instead of taking anew.
+    /// Windows reports them rarely, and none once changes have been added up.
+    /// </summary>
+    public IReadOnlyList<DesktopMove> MoveRectangles { get; private set; } = [];
+
+    /// <summary>
+    /// Where the top left corner of the pointer's shape is on this monitor, or null when the pointer is hidden or elsewhere.
+    /// It is read with the frames, so without <c>captureCursor</c> it is as old as the last picture.
+    /// </summary>
+    public Point? PointerPosition => _pointerVisible ? _pointer : null;
+
+    // DXGI_OUTDUPL_POINTER_SHAPE_TYPE of the shape last seen; for tests, which have to know what Windows made of a cursor.
+    internal int PointerShapeType => _shapeType;
 
     /// <inheritdoc />
     public event EventHandler<MediaToolkitNetException>? Failed;
@@ -395,7 +454,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
                     using var outputPtr = new ComPtr(output);
                     CreateDevice(adapter);
                     _output1 = outputPtr.QueryInterface(Dxgi.IidOutput1);
-                    Duplicate();
+                    Duplicate(mayWait: false);
                     return;
                 }
             }
@@ -418,22 +477,36 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         _context = new ComPtr(context);
     }
 
-    private void Duplicate()
+    // False, only when waiting is allowed, for the refusals that pass: the secure desktop is up (E_ACCESSDENIED), the
+    // session is disconnected, or the display mode is still changing.
+    private bool Duplicate(bool mayWait)
     {
         _duplication.Dispose();
         void* duplication;
         var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void**, int>)Com.Slot(_output1.Pointer, Dxgi.Output1DuplicateOutput))(
             _output1.Pointer, _device.Pointer, &duplication);
+        if (mayWait && (hr == unchecked((int)0x80070005) || hr == Dxgi.ErrorSessionDisconnected
+            || hr == Dxgi.ErrorModeChangeInProgress || hr == Dxgi.ErrorAccessLost))
+        {
+            return false;
+        }
+
+        if (hr == unchecked((int)0x80070057))
+        {
+            throw new MediaToolkitNetException(BackendName, "this process already duplicates the output: dispose the other capture first", hr);
+        }
+
         if (hr == Dxgi.ErrorNotCurrentlyAvailable)
         {
             throw new MediaToolkitNetException(
                 BackendName,
-                "the output cannot be duplicated: this process already has the most duplications of it that Windows allows, or the session has no desktop",
+                "the output cannot be duplicated: Windows allows no more duplications of it, or the session has no desktop",
                 hr);
         }
 
         HResult.ThrowIfFailed(hr, "IDXGIOutput1::DuplicateOutput");
         _duplication = new ComPtr(duplication);
+        return true;
     }
 
     private void CaptureLoop(CancellationToken token)
@@ -455,42 +528,78 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
     }
 
-    // One round of AcquireNextFrame. Returns true when a frame was handed over.
+    // Hands over a picture that is due, waiting for a change for up to the time given. Returns true when it did.
     private bool Acquire(int timeoutMs, VideoFrameHandler handler, bool throttle)
     {
+        TimeSpan Due() => throttle && _lastDelivered != TimeSpan.MinValue ? _lastDelivered + _interval - _clock.Elapsed : TimeSpan.Zero;
+
+        if (!_pending || Due() > TimeSpan.Zero)
+        {
+            Read(_pending ? Math.Min(timeoutMs, (int)Math.Ceiling(Due().TotalMilliseconds)) : timeoutMs);
+        }
+
+        if (!_pending || Due() > TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        var now = _clock.Elapsed;
+        Deliver(now, handler);
+        _pending = false;
+        _lastDelivered = now;
+        return true;
+    }
+
+    // One round of AcquireNextFrame: keeps a copy of a new picture and notes what changed.
+    private void Read(int timeoutMs)
+    {
+        if (_duplication.IsNull && !Duplicate(mayWait: true))
+        {
+            // Asked again after a pause; a lock screen can stay for hours.
+            Thread.Sleep(Math.Min(timeoutMs, 100));
+            return;
+        }
+
         var info = stackalloc byte[64];
         void* resource;
         var hr = ((delegate* unmanaged[Stdcall]<void*, uint, byte*, void**, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationAcquireNextFrame))(
             _duplication.Pointer, (uint)timeoutMs, info, &resource);
         if (hr == Dxgi.ErrorWaitTimeout)
         {
-            return false;
+            return;
         }
 
         if (hr == Dxgi.ErrorAccessLost)
         {
-            // A mode change or the secure desktop: the old duplication is dead, make another.
+            // A mode change or the secure desktop: the old duplication is dead, and the next round makes another.
+            _duplication.Dispose();
             _staging.Dispose();
-            Duplicate();
-            return false;
+            _changes.Take();
+            _pending = false;
+            _whole = true;
+            _pointerVisible = false;
+            return;
         }
 
         HResult.ThrowIfFailed(hr, "IDXGIOutputDuplication::AcquireNextFrame");
         try
         {
-            // DXGI_OUTDUPL_FRAME_INFO.LastPresentTime (offset 0) is zero when only the pointer moved: no new picture.
-            var picture = *(long*)info != 0;
-            var now = _clock.Elapsed;
-            if (!picture || (throttle && _lastDelivered != TimeSpan.MinValue && now - _lastDelivered < _interval))
+            using var resourcePtr = new ComPtr(resource);
+
+            // DXGI_OUTDUPL_FRAME_INFO (48 bytes): LastPresentTime 0, LastMouseUpdateTime 8, PointerPosition 28 (x, y,
+            // visible at 36), TotalMetadataBufferSize 40, PointerShapeBufferSize 44. A time of zero means no news of that.
+            if (*(long*)info != 0)
             {
-                return false;
+                using var texture = resourcePtr.QueryInterface(Dxgi.IidTexture2D);
+                Keep(texture.Pointer);
+                NoteChanges(*(uint*)(info + 40));
+                _pending = true;
             }
 
-            using var resourcePtr = new ComPtr(resource);
-            using var texture = resourcePtr.QueryInterface(Dxgi.IidTexture2D);
-            Deliver(texture.Pointer, now, handler);
-            _lastDelivered = now;
-            return true;
+            if (*(long*)(info + 8) != 0)
+            {
+                NotePointer(info);
+            }
         }
         finally
         {
@@ -500,8 +609,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     // D3D11_TEXTURE2D_DESC: Width 0, Height 4, MipLevels 8, ArraySize 12, Format 16, SampleDesc.Count 20, .Quality 24,
     // Usage 28, BindFlags 32, CPUAccessFlags 36, MiscFlags 40; 44 bytes.
-    // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8, UINT DepthPitch 12; 16 bytes.
-    private void Deliver(void* texture, TimeSpan timestamp, VideoFrameHandler handler)
+    private void Keep(void* texture)
     {
         var description = stackalloc uint[11];
         ((delegate* unmanaged[Stdcall]<void*, uint*, void>)Com.Slot(texture, Dxgi.Texture2DGetDesc))(texture, description);
@@ -511,9 +619,115 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
 
         EnsureStaging(description);
+        _size = new Size((int)description[0], (int)description[1]);
         ((delegate* unmanaged[Stdcall]<void*, void*, void*, void>)Com.Slot(_context.Pointer, Dxgi.ContextCopyResource))(
             _context.Pointer, _staging.Pointer, texture);
+    }
 
+    // DXGI_OUTDUPL_MOVE_RECT: POINT SourcePoint 0, RECT DestinationRect 8; 24 bytes. RECT: left, top, right, bottom.
+    private void NoteChanges(uint metadataSize)
+    {
+        if (_whole)
+        {
+            _changes.Take();
+            _changes.AddDirty(new Rectangle(Point.Empty, _size));
+            _whole = false;
+            return;
+        }
+
+        if (metadataSize == 0)
+        {
+            return;
+        }
+
+        if (_metadata.Length < metadataSize)
+        {
+            _metadata = new byte[metadataSize];
+        }
+
+        DesktopMove[] moves;
+        Rectangle[] dirty;
+        fixed (byte* data = _metadata)
+        {
+            uint bytes;
+            HResult.ThrowIfFailed(
+                ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFrameMoveRects))(
+                    _duplication.Pointer, (uint)_metadata.Length, data, &bytes),
+                "IDXGIOutputDuplication::GetFrameMoveRects");
+            moves = new DesktopMove[bytes / 24];
+            for (var i = 0; i < moves.Length; i++)
+            {
+                var move = (int*)(data + (i * 24));
+                moves[i] = new DesktopMove(new Point(move[0], move[1]), Rectangle.FromLTRB(move[2], move[3], move[4], move[5]));
+            }
+
+            HResult.ThrowIfFailed(
+                ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFrameDirtyRects))(
+                    _duplication.Pointer, (uint)_metadata.Length, data, &bytes),
+                "IDXGIOutputDuplication::GetFrameDirtyRects");
+            dirty = new Rectangle[bytes / 16];
+            for (var i = 0; i < dirty.Length; i++)
+            {
+                var rect = (int*)(data + (i * 16));
+                dirty[i] = Rectangle.FromLTRB(rect[0], rect[1], rect[2], rect[3]);
+            }
+        }
+
+        if (_drawPointer)
+        {
+            _changes.Add([.. dirty, .. moves.Select(m => m.Destination)], []);
+        }
+        else
+        {
+            _changes.Add(dirty, moves);
+        }
+    }
+
+    // DXGI_OUTDUPL_POINTER_SHAPE_INFO: Type 0, Width 4, Height 8, Pitch 12, HotSpot 16; 24 bytes.
+    private void NotePointer(byte* info)
+    {
+        var position = new Point(*(int*)(info + 28), *(int*)(info + 32));
+        var visible = *(int*)(info + 36) != 0;
+        var shapeSize = *(uint*)(info + 44);
+        if (shapeSize != 0)
+        {
+            var shape = new byte[shapeSize];
+            var description = stackalloc int[6];
+            uint required;
+            fixed (byte* data = shape)
+            {
+                HResult.ThrowIfFailed(
+                    ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int*, int>)
+                        Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFramePointerShape))(
+                        _duplication.Pointer, shapeSize, data, &required, description),
+                    "IDXGIOutputDuplication::GetFramePointerShape");
+            }
+
+            (_shape, _shapeType, _shapeWidth, _shapeHeight, _shapePitch) =
+                (shape, description[0], description[1], description[2], description[3]);
+        }
+
+        var changed = shapeSize != 0 || visible != _pointerVisible || (visible && position != _pointer);
+        _pointer = position;
+        _pointerVisible = visible;
+
+        // Without a picture there is nothing to draw it into; the first picture is changed all over anyway.
+        if (!_drawPointer || !changed || _staging.IsNull)
+        {
+            return;
+        }
+
+        _changes.AddDirty(_pointerArea);
+        _pointerArea = visible && _shape.Length > 0
+            ? PointerImage.Area(_shapeType, _shapeWidth, _shapeHeight, position.X, position.Y, _size)
+            : Rectangle.Empty;
+        _changes.AddDirty(_pointerArea);
+        _pending = true;
+    }
+
+    // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8, UINT DepthPitch 12; 16 bytes.
+    private void Deliver(TimeSpan timestamp, VideoFrameHandler handler)
+    {
         var mapped = stackalloc byte[16];
         HResult.ThrowIfFailed(
             ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, uint, byte*, int>)Com.Slot(_context.Pointer, Dxgi.ContextMap))(
@@ -522,23 +736,53 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         try
         {
             var data = *(byte**)mapped;
-            var stride = *(uint*)(mapped + 8);
-            var format = new VideoFormat((int)description[0], (int)description[1], PixelFormat.Bgra32, Format.FrameRate);
-            var planes = stackalloc nint[1] { (nint)data };
-            var strides = stackalloc int[1] { (int)stride };
-            if (!FrameBounds.FitsIn(format, new ReadOnlySpan<nint>(planes, 1), new ReadOnlySpan<int>(strides, 1), 1, (nint)data, (long)stride * description[1]))
+            var stride = (int)*(uint*)(mapped + 8);
+            if (_drawPointer && _pointerVisible && _shape.Length > 0)
             {
-                return;
-            }
+                // Into a copy: the kept picture stays without the pointer, for when only the pointer moves.
+                var row = _size.Width * 4;
+                if (_composed.Length != row * _size.Height)
+                {
+                    _composed = GC.AllocateArray<byte>(row * _size.Height, pinned: true);
+                }
 
-            var frame = new VideoFrame(format, timestamp, data, (int)stride);
-            handler(in frame);
+                for (var y = 0; y < _size.Height; y++)
+                {
+                    new ReadOnlySpan<byte>(data + ((long)y * stride), row).CopyTo(_composed.AsSpan(y * row));
+                }
+
+                PointerImage.Draw(
+                    _composed, row, _size, _shape, _shapeType, _shapeWidth, _shapeHeight, _shapePitch, _pointer.X, _pointer.Y);
+                fixed (byte* composed = _composed)
+                {
+                    HandOver(composed, row, timestamp, handler);
+                }
+            }
+            else
+            {
+                HandOver(data, stride, timestamp, handler);
+            }
         }
         finally
         {
             ((delegate* unmanaged[Stdcall]<void*, void*, uint, void>)Com.Slot(_context.Pointer, Dxgi.ContextUnmap))(
                 _context.Pointer, _staging.Pointer, 0);
         }
+    }
+
+    private void HandOver(byte* data, int stride, TimeSpan timestamp, VideoFrameHandler handler)
+    {
+        var format = new VideoFormat(_size.Width, _size.Height, PixelFormat.Bgra32, Format.FrameRate);
+        var planes = stackalloc nint[1] { (nint)data };
+        var strides = stackalloc int[1] { stride };
+        if (!FrameBounds.FitsIn(format, new ReadOnlySpan<nint>(planes, 1), new ReadOnlySpan<int>(strides, 1), 1, (nint)data, (long)stride * _size.Height))
+        {
+            return;
+        }
+
+        (DirtyRectangles, MoveRectangles) = _changes.Take();
+        var frame = new VideoFrame(format, timestamp, data, stride);
+        handler(in frame);
     }
 
     private void EnsureStaging(uint* source)
