@@ -19,7 +19,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Device notifications | partial | `AudioDeviceNotifications`; no test makes the events fire |
 | Exclusive mode | yes | `WasapiMode.Exclusive`, capture and render, event driven |
 | Low latency (`IAudioClient3`) | yes | `WasapiMode.LowLatencyShared`, `GetEnginePeriods`; mix format only |
-| Stream position and clock (`IAudioClock`) | partial | used to drain an exclusive stream; not offered to callers |
+| Stream position and clock (`IAudioClock`) | yes | `WasapiRenderer.Position` and `Latency`; capture gives no device position |
 | Stream categories, raw mode, ducking | no | |
 | Capture effects (echo and noise suppression) | no | |
 | Spatial sound (`ISpatialAudioClient`) | no | |

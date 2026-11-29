@@ -346,6 +346,107 @@ public class WasapiModeTests
     }
 
     [LowLatencyFact]
+    public void ASharedRendererSaysWhereItIs() =>
+        PositionFollowsWhatWasPlayed(new WasapiRenderer(AudioCaptureSettings.Default with { BufferDuration = TimeSpan.FromMilliseconds(200) }));
+
+    [LowLatencyFact]
+    public void ALowLatencyRendererSaysWhereItIs() =>
+        PositionFollowsWhatWasPlayed(new WasapiRenderer(
+            Settings(WasapiDeviceEnumerator.GetMixFormat(null, DataFlow.Render)), WasapiMode.LowLatencyShared));
+
+    [ExclusiveFact]
+    public void AnExclusiveRendererSaysWhereItIs() =>
+        PositionFollowsWhatWasPlayed(new WasapiRenderer(Settings(ExclusiveFormat(DataFlow.Render)!.Value), WasapiMode.Exclusive));
+
+    [LowLatencyFact]
+    public void SilenceForWantOfDataIsNotCountedAsPlayed() =>
+        AGapIsNotCounted(new WasapiRenderer(AudioCaptureSettings.Default with { BufferDuration = TimeSpan.FromMilliseconds(200) }));
+
+    [LowLatencyFact]
+    public void ALowLatencyRendererDoesNotCountAGap() =>
+        AGapIsNotCounted(new WasapiRenderer(
+            Settings(WasapiDeviceEnumerator.GetMixFormat(null, DataFlow.Render)), WasapiMode.LowLatencyShared));
+
+    [ExclusiveFact]
+    public void AnExclusiveRendererDoesNotCountAGapAndStillDrainsAfterIt() =>
+        AGapIsNotCounted(new WasapiRenderer(Settings(ExclusiveFormat(DataFlow.Render)!.Value), WasapiMode.Exclusive));
+
+    private static void AGapIsNotCounted(WasapiRenderer opened)
+    {
+        using var renderer = opened;
+        renderer.Start();
+        Play(renderer, 0.3);
+
+        // Nothing is written for a second: the device goes on, but nothing of the caller's is playing.
+        Thread.Sleep(1000);
+        renderer.Position.Should().BeCloseTo(TimeSpan.FromSeconds(0.3), TimeSpan.FromMilliseconds(60), "only that much was written");
+
+        var watch = Stopwatch.StartNew();
+        Play(renderer, 0.5);
+
+        renderer.Latency.Should().BeGreaterThan(TimeSpan.Zero, "the end of it is still queued");
+        (renderer.Position + renderer.Latency).Should().BeCloseTo(TimeSpan.FromSeconds(0.8), TimeSpan.FromMilliseconds(2));
+
+        renderer.Drain();
+        watch.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(0.48), "half a second takes about that long to be played");
+        renderer.Position.Should().BeCloseTo(TimeSpan.FromSeconds(0.8), TimeSpan.FromMilliseconds(50));
+
+        // What Drain added to push the end out is no more the caller's than the gap was.
+        var before = renderer.Position;
+        Play(renderer, 0.01);
+        renderer.Position.Should().BeGreaterThanOrEqualTo(before, "a position does not go backwards");
+        Play(renderer, 0.49);
+        (renderer.Position + renderer.Latency).Should().BeCloseTo(TimeSpan.FromSeconds(1.3), TimeSpan.FromMilliseconds(2));
+        renderer.Latency.Should().BeGreaterThan(TimeSpan.Zero);
+    }
+
+    // Writes that much silence, in the pieces a decoder would give.
+    private static void Play(WasapiRenderer renderer, double seconds)
+    {
+        var block = renderer.Format.Channels * renderer.Format.SampleFormat.BytesPerSample();
+        var data = new byte[(int)(renderer.Format.SampleRate * seconds) * block];
+        var watch = Stopwatch.StartNew();
+        var offset = 0;
+        while (offset < data.Length && watch.Elapsed < TimeSpan.FromSeconds(8))
+        {
+            offset += renderer.Write(data.AsSpan(offset, Math.Min(data.Length - offset, block * 1013)));
+        }
+
+        offset.Should().Be(data.Length);
+    }
+
+    private static void PositionFollowsWhatWasPlayed(WasapiRenderer opened)
+    {
+        using var renderer = opened;
+        var block = renderer.Format.Channels * renderer.Format.SampleFormat.BytesPerSample();
+        var first = new byte[renderer.PeriodFrames * block];
+        var firstTime = TimeSpan.FromSeconds((double)renderer.PeriodFrames / renderer.Format.SampleRate);
+
+        renderer.Write(first).Should().Be(first.Length);
+        renderer.Position.Should().Be(TimeSpan.Zero, "nothing plays before the start");
+        renderer.Latency.Should().BeCloseTo(firstTime, TimeSpan.FromMilliseconds(1));
+
+        renderer.Start();
+        var watch = Stopwatch.StartNew();
+        Play(renderer, 1);
+        var played = renderer.Position;
+        var since = watch.Elapsed;
+        var total = TimeSpan.FromSeconds(1) + firstTime;
+
+        // Write returns when the last piece is queued, so what is left is the latency and the clock agrees with a stopwatch.
+        played.Should().BeCloseTo(since, TimeSpan.FromMilliseconds(100));
+        (played + renderer.Latency).Should().BeCloseTo(total, TimeSpan.FromMilliseconds(2));
+
+        renderer.Drain();
+        renderer.Position.Should().BeCloseTo(total, TimeSpan.FromMilliseconds(50), "all of it has been played");
+        renderer.Position.Should().BeLessThanOrEqualTo(total, "the silence the renderer adds is not the caller's");
+
+        renderer.Stop();
+        renderer.Position.Should().Be(TimeSpan.Zero);
+        renderer.Latency.Should().Be(TimeSpan.Zero, "stopping drops what was queued");
+    }
+
+    [LowLatencyFact]
     public void LoopbackHasNoOtherModes()
     {
         var exclusive = () => new WasapiCapture(AudioCaptureSettings.Default, loopback: true, WasapiMode.Exclusive);

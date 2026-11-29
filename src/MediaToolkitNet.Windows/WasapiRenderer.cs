@@ -45,6 +45,15 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
     private ComPtr _clock;
     private ulong _submitted;
 
+    // Since the start, or the last stop: the frames Write has taken, and those the device's clock counts that are not theirs.
+    private ulong _written;
+    private ulong _notWritten;
+
+    // Exclusive mode, where the device's clock runs on without data: the caller's frames given to the device, and how many
+    // there were when the last gap began. Until the clock is past the gap the position stays there.
+    private ulong _given;
+    private ulong _beforeGap;
+
     /// <summary>Opens the endpoint described by <paramref name="settings"/>.</summary>
     /// <param name="settings">
     /// Device, format and buffer. In <see cref="WasapiMode.Shared"/> the format may be replaced by one the engine takes
@@ -85,8 +94,9 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
                 Format = settings.Format;
                 _blockAlign = Format.Channels * Format.SampleFormat.BytesPerSample();
                 _period = new byte[PeriodFrames * _blockAlign];
-                _clock = WasapiStreams.OpenClock(_client.Pointer);
             }
+
+            _clock = WasapiStreams.OpenClock(_client.Pointer);
 
             HResult.ThrowIfFailed(
                 Wasapi.GetService(_client.Pointer, WinGuids.IAudioRenderClient, out var render),
@@ -119,6 +129,45 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
     /// <summary>Endpoint buffer size, in sample frames.</summary>
     public uint BufferFrames => _bufferFrames;
+
+    /// <summary>
+    /// How much of what <see cref="Write"/> has taken the device has played, counted from the start or from the last
+    /// <see cref="Stop"/>, by the device's own clock. Silence, the renderer's or the device's for want of data, is not in it.
+    /// </summary>
+    public TimeSpan Position
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return Time(PlayedOfWritten());
+        }
+    }
+
+    /// <summary>
+    /// How much of what <see cref="Write"/> has taken is still to be played: what is written now is heard after that long.
+    /// </summary>
+    public TimeSpan Latency
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            // The count of what was written is read second, so that a Write on another thread cannot make this negative.
+            var played = PlayedOfWritten();
+            return Time(Volatile.Read(ref _written) - played);
+        }
+    }
+
+    private TimeSpan Time(ulong frames) => TimeSpan.FromSeconds((double)frames / Format.SampleRate);
+
+    private ulong PlayedOfWritten()
+    {
+        var played = WasapiStreams.PlayedFrames(_clock.Pointer, Format.SampleRate);
+        var beforeGap = Volatile.Read(ref _beforeGap);
+        var others = Volatile.Read(ref _notWritten);
+        var theirs = played <= others ? 0 : played - others;
+        return Math.Min(Math.Max(theirs, beforeGap), Volatile.Read(ref _written));
+    }
 
     private AudioFormat Configure(AudioCaptureSettings settings)
     {
@@ -228,6 +277,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
                 "IAudioRenderClient::ReleaseBuffer");
             _primed = true;
             _submitted += _bufferFrames;
+            _notWritten += _bufferFrames;
         }
 
         HResult.ThrowIfFailed(Wasapi.Start(_client.Pointer), "IAudioClient::Start");
@@ -248,6 +298,10 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         _primed = false;
         _staged = 0;
         _submitted = 0;
+        _written = 0;
+        _notWritten = 0;
+        _given = 0;
+        _beforeGap = 0;
         _bufferReady.Reset();
     }
 
@@ -298,6 +352,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             HResult.ThrowIfFailed(
                 Wasapi.ReleaseRenderBuffer(_render.Pointer, frames, 0), "IAudioRenderClient::ReleaseBuffer");
 
+            Volatile.Write(ref _written, _written + frames);
             offset += bytes;
         }
 
@@ -309,24 +364,26 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
     {
         var whole = interleaved.Length - (interleaved.Length % _blockAlign);
         var offset = 0;
-        while (offset < whole && (_staged < _period.Length || TrySubmitPeriod()))
+        while (offset < whole && (_staged < _period.Length || TrySubmitPeriod((int)_bufferFrames)))
         {
             var take = Math.Min(_period.Length - _staged, whole - offset);
             interleaved.Slice(offset, take).CopyTo(_period.AsSpan(_staged));
             _staged += take;
             offset += take;
+            Volatile.Write(ref _written, _written + (ulong)(take / _blockAlign));
         }
 
         if (_staged == _period.Length)
         {
-            TrySubmitPeriod();
+            TrySubmitPeriod((int)_bufferFrames);
         }
 
         return offset;
     }
 
-    // False when the device holds a buffer already and is not running, so that none will come free.
-    private bool TrySubmitPeriod()
+    // False when the device holds a buffer already and is not running, so that none will come free. The first
+    // "theirs" frames of the period are the caller's, the rest is silence.
+    private bool TrySubmitPeriod(int theirs)
     {
         if (_primed)
         {
@@ -336,6 +393,24 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             }
 
             WaitForDevice();
+        }
+
+        if (theirs > 0)
+        {
+            // A clock past everything given means the device ran without data; what is given now comes after that.
+            if (_running)
+            {
+                _submitted = Math.Max(_submitted, WasapiStreams.PlayedFrames(_clock.Pointer, Format.SampleRate));
+            }
+
+            var others = _submitted - _given;
+            if (others != _notWritten)
+            {
+                Volatile.Write(ref _beforeGap, _given);
+                Volatile.Write(ref _notWritten, others);
+            }
+
+            _given += (ulong)theirs;
         }
 
         HResult.ThrowIfFailed(
@@ -371,9 +446,10 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
             if (_staged > 0)
             {
+                var theirs = _staged / _blockAlign;
                 _period.AsSpan(_staged).Clear();
                 _staged = _period.Length;
-                TrySubmitPeriod();
+                TrySubmitPeriod(theirs);
             }
 
             // An event says that the device has taken a buffer, not that it has played it: it takes several ahead, and
@@ -389,7 +465,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
                 _period.AsSpan().Clear();
                 _staged = _period.Length;
-                TrySubmitPeriod();
+                TrySubmitPeriod(0);
             }
 
             return;

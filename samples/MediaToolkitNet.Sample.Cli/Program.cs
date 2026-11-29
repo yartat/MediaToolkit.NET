@@ -1010,9 +1010,11 @@ static int WasapiModes(int seconds)
                         offset += renderer.Write(tone.AsSpan(offset));
                     }
 
+                    var latency = renderer.Latency;
                     renderer.Drain();
+                    var position = renderer.Position;
                     renderer.Stop();
-                    Console.WriteLine($"  {mode}: {renderer.Format.SampleRate} Hz, {renderer.Format.Channels} ch, {renderer.Format.SampleFormat}, period {renderer.PeriodFrames}, buffer {renderer.BufferFrames}; {seconds} s of tone played in {clock.Elapsed.TotalSeconds:0.00} s");
+                    Console.WriteLine($"  {mode}: {renderer.Format.SampleRate} Hz, {renderer.Format.Channels} ch, {renderer.Format.SampleFormat}, period {renderer.PeriodFrames}, buffer {renderer.BufferFrames}; {seconds} s of tone played in {clock.Elapsed.TotalSeconds:0.00} s; latency after the last write {latency.TotalMilliseconds:0} ms, position after drain {position.TotalSeconds:0.000} s");
                 }
                 else
                 {

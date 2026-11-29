@@ -660,6 +660,11 @@ How short a period is depends on the driver, and a driver may offer short period
 Loopback exists in shared mode only. `wasapi-modes` in the sample shows what the default endpoints offer and plays a tone in
 each mode.
 
+**Playback position.** `WasapiRenderer.Position` is how much of what `Write` took has been played, by the device's own
+clock, and `Latency` how much is still queued, which is how long it takes for what is written now to be heard; both work in
+all three modes and go back to zero on `Stop`. Silence, whether added by the renderer or played because no data came, is
+not counted, so a picture timed by `Position` stays with the sound across a gap.
+
 **Transcoding on the graphics card.** `new MediaFoundationTranscoder(direct3D: true)` gives Media Foundation a Direct3D 11
 device, so that decoder, scaler and encoder pass pictures to each other without copying them to memory. On one machine a 4K
 clip scaled to 720p took 4.4 s instead of 10.8 to 13.4 s, and about 5.5 s of processor time instead of 73 to 94 s. It is off by
