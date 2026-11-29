@@ -30,6 +30,15 @@ namespace MediaToolkitNet.Windows;
 /// Editions without one, such as Windows N without the Media Feature Pack,
 /// report that as MF_E_INVALIDMEDIATYPE; see <see cref="HasVideoEncoder"/>.
 /// </para>
+/// <para>
+/// Encoder <c>Options</c> and constant quality have no counterpart here and are refused with
+/// <see cref="NotSupportedException"/>, as is a <c>SampleFormat</c> other than the one written: 16-bit for AAC, the
+/// frames' own for PCM.
+/// </para>
+/// <para>
+/// Frames are not converted: one whose size, pixel format, sample rate, channel count or sample format differs from its
+/// stream's is refused with <see cref="ArgumentException"/>.
+/// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
@@ -83,6 +92,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     public int AddVideoStream(VideoEncodingSettings settings)
     {
         EnsureNotStarted();
+        RefuseOptions(settings.Options);
 
         var subtype = MediaFoundationFormatMap.ToEncoderSubtype(settings.Codec);
         if (subtype == Guid.Empty)
@@ -144,9 +154,29 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             Mf.SetUint64(input, WinGuids.FrameRate, Mf.Pack((uint)frameRate.Numerator, (uint)frameRate.Denominator));
             Mf.SetUint64(input, WinGuids.PixelAspectRatio, Mf.Pack(1, 1));
 
-            var hr = EncoderChoice.SetInputType(
-                _writer.Pointer, streamIndex, input, null, subtype, settings.EncoderName, out var encoder);
-            VideoEncoder = encoder;
+            // Encoder settings travel beside the input type: the encoder ignores the output type's own key frame spacing.
+            void* parameters = null;
+            if (settings.KeyFrameInterval > 0)
+            {
+                HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&parameters, 1), "MFCreateAttributes");
+                Mf.SetUint32(parameters, WinGuids.EncoderGopSize, (uint)settings.KeyFrameInterval);
+            }
+
+            int hr;
+            try
+            {
+                hr = EncoderChoice.SetInputType(
+                    _writer.Pointer, streamIndex, input, parameters, subtype, settings.EncoderName, out var encoder);
+                VideoEncoder = encoder;
+            }
+            finally
+            {
+                if (parameters is not null)
+                {
+                    Com.Release(parameters);
+                }
+            }
+
             if (hr == InvalidMediaType && !HasVideoEncoder())
             {
                 throw new MediaBackendUnavailableException(
@@ -182,13 +212,32 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             throw new NotSupportedException($"Media Foundation cannot choose an audio encoder, so not {name}.");
         }
 
-        var subtype = MediaFoundationFormatMap.ToEncoderSubtype(settings.Codec);
-        if (subtype == Guid.Empty)
+        RefuseOptions(settings.Options);
+        if (settings.Quality is not null)
         {
-            throw new NotSupportedException($"Media Foundation cannot encode {settings.Codec}.");
+            throw new NotSupportedException("Media Foundation has no constant quality here, so Quality cannot be set: give a bit rate.");
         }
 
-        // The AAC encoder only accepts 16-bit PCM input.
+        var codec = settings.Codec == MediaCodec.Default ? MediaCodec.Aac : settings.Codec;
+        var subtype = MediaFoundationFormatMap.ToEncoderSubtype(codec);
+        if (subtype == Guid.Empty)
+        {
+            throw new NotSupportedException($"Media Foundation cannot encode {codec}.");
+        }
+
+        var pcm = codec == MediaCodec.Pcm;
+        var written = pcm ? settings.Format.SampleFormat : SampleFormat.S16;
+        if (settings.SampleFormat is { } asked && asked != written)
+        {
+            throw new NotSupportedException($"Media Foundation writes {codec} as {written} here, so SampleFormat cannot be {asked}.");
+        }
+
+        // Uncompressed sound is written as it comes: its type is the input's.
+        if (pcm)
+        {
+            subtype = MediaFoundationFormatMap.ToAudioSubtype(settings.Format.SampleFormat);
+        }
+
         var bitsPerSample = (uint)(settings.Format.SampleFormat.BytesPerSample() * 8);
         var bitrate = settings.BitrateBitsPerSecond > 0 ? settings.BitrateBitsPerSecond : 128_000;
 
@@ -199,10 +248,16 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         {
             HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.MajorType, WinGuids.MediaTypeAudio), "SetGUID(MAJOR_TYPE)");
             HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.Subtype, subtype), "SetGUID(SUBTYPE)");
-            Mf.SetUint32(output, WinGuids.AudioBitsPerSample, 16);
+            Mf.SetUint32(output, WinGuids.AudioBitsPerSample, pcm ? bitsPerSample : 16);
             Mf.SetUint32(output, WinGuids.AudioSamplesPerSecond, (uint)settings.Format.SampleRate);
             Mf.SetUint32(output, WinGuids.AudioChannels, (uint)settings.Format.Channels);
-            Mf.SetUint32(output, WinGuids.AudioAverageBytesPerSecond, (uint)(bitrate / 8));
+            if (pcm)
+            {
+                Mf.SetUint32(output, WinGuids.AudioBlockAlignment, (uint)settings.Format.BlockAlign);
+            }
+
+            Mf.SetUint32(
+                output, WinGuids.AudioAverageBytesPerSecond, (uint)(pcm ? settings.Format.AverageBytesPerSecond : bitrate / 8));
 
             HResult.ThrowIfFailed(Mf.AddStream(_writer.Pointer, output, out streamIndex), "IMFSinkWriter::AddStream");
         }
@@ -237,6 +292,15 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         return _streams.Count - 1;
     }
 
+    private static void RefuseOptions(IReadOnlyDictionary<string, string>? options)
+    {
+        if (options is { Count: > 0 })
+        {
+            throw new NotSupportedException(
+                $"Media Foundation takes no encoder Options, so {string.Join(", ", options.Keys)} cannot be set.");
+        }
+    }
+
     /// <inheritdoc />
     public void Start()
     {
@@ -256,6 +320,14 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     {
         var entry = Require(streamIndex, video: true);
         var format = entry.VideoFormat;
+        var given = frame.Format;
+        if (given.Width != format.Width || given.Height != format.Height || given.PixelFormat != format.PixelFormat)
+        {
+            throw new ArgumentException(
+                $"The frame is {given.Width}x{given.Height} {given.PixelFormat} and the stream takes " +
+                $"{format.Width}x{format.Height} {format.PixelFormat}.",
+                nameof(frame));
+        }
 
         var capacity = format.PixelFormat.FrameSize(format.Width, format.Height);
         if (capacity <= 0)
@@ -288,6 +360,16 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         if (frame.Format.SampleFormat.IsPlanar())
         {
             throw new NotSupportedException("Media Foundation only accepts interleaved audio.");
+        }
+
+        var format = entry.AudioFormat;
+        var given = frame.Format;
+        if (given.SampleRate != format.SampleRate || given.Channels != format.Channels || given.SampleFormat != format.SampleFormat)
+        {
+            throw new ArgumentException(
+                $"The frame is {given.SampleRate} Hz, {given.Channels} channels, {given.SampleFormat} and the stream takes " +
+                $"{format.SampleRate} Hz, {format.Channels} channels, {format.SampleFormat}.",
+                nameof(frame));
         }
 
         var payload = frame.Interleaved;

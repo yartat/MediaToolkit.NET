@@ -41,6 +41,8 @@ the pixels of a window from the X server, and the sound from the sound server's 
 FIXED in MediaToolkitNet.GStreamer: a trimming transcode that now and then failed with "Internal data stream error", and
 a prober that now and then lost the language and title of a subtitle track.
 
+CHANGED: MediaFoundationRecorder honours KeyFrameInterval, throws NotSupportedException for Options, Quality and an unwritable SampleFormat that it used to ignore, writes AAC for MediaCodec.Default sound, writes PCM, and refuses frames that differ from their stream's size or format.
+
 KNOWN LIMITS
 - MediaFoundationTranscoder(direct3D: true) is off by default: it crashed inside the Intel media driver on one machine.
 - WASAPI exclusive and low-latency modes were tried on one machine; exclusive output was checked by ear only.
