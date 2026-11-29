@@ -73,6 +73,12 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     /// <inheritdoc />
     public TimeSpan Elapsed => _elapsed.Elapsed;
 
+    /// <summary>
+    /// The encoder of the video stream added last, by the name <see cref="MediaFoundationCodecs.List"/> gives it, or null
+    /// when there is none or Media Foundation does not say which it was.
+    /// </summary>
+    public string? VideoEncoder { get; private set; }
+
     /// <inheritdoc />
     public int AddVideoStream(VideoEncodingSettings settings)
     {
@@ -82,6 +88,18 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         if (subtype == Guid.Empty)
         {
             throw new NotSupportedException($"Media Foundation cannot encode {settings.Codec}.");
+        }
+
+        // Asked before the stream is added, so that a refused name leaves the writer as it was.
+        if (settings.EncoderName is { } name)
+        {
+            var encoders = MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, settings.Codec);
+            if (!encoders.Any(e => e.Name == name))
+            {
+                throw new ArgumentException(
+                    $"There is no {settings.Codec} encoder named {name}; there are: {string.Join(", ", encoders.Select(e => e.Name))}.",
+                    nameof(settings));
+            }
         }
 
         var frameRate = settings.Format.FrameRate.Denominator > 0 ? settings.Format.FrameRate : new Rational(30, 1);
@@ -126,7 +144,9 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             Mf.SetUint64(input, WinGuids.FrameRate, Mf.Pack((uint)frameRate.Numerator, (uint)frameRate.Denominator));
             Mf.SetUint64(input, WinGuids.PixelAspectRatio, Mf.Pack(1, 1));
 
-            var hr = Mf.SetInputMediaType(_writer.Pointer, streamIndex, input, null);
+            var hr = EncoderChoice.SetInputType(
+                _writer.Pointer, streamIndex, input, null, subtype, settings.EncoderName, out var encoder);
+            VideoEncoder = encoder;
             if (hr == InvalidMediaType && !HasVideoEncoder())
             {
                 throw new MediaBackendUnavailableException(
@@ -157,6 +177,10 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     public int AddAudioStream(AudioEncodingSettings settings)
     {
         EnsureNotStarted();
+        if (settings.EncoderName is { } name)
+        {
+            throw new NotSupportedException($"Media Foundation cannot choose an audio encoder, so not {name}.");
+        }
 
         var subtype = MediaFoundationFormatMap.ToEncoderSubtype(settings.Codec);
         if (subtype == Guid.Empty)

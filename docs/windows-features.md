@@ -52,8 +52,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Probing | yes | `MediaFoundationProber` |
 | Transcoding | partial | H.264/HEVC and AAC, with trim, scaling and frame rate; no subtitles, no other codecs |
 | Recording from your own frames | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC (MJPEG and PCM are mapped, not checked separately) |
-| Hardware encoders | partial | enabled, but which encoder ran is not visible and cannot be chosen |
-| Listing MFTs (the system's codecs) | no | used internally to check that an encoder exists |
+| Hardware encoders | yes | video encoder chosen by name and reported (`VideoEncoder`); audio encoders are not chosen |
+| Listing MFTs (the system's codecs) | yes | `MediaFoundationCodecs.List`: video and audio encoders and decoders |
 | Hardware decoding with D3D11 (DXVA), zero copy | partial | transcoder only, `direct3D: true`, off by default (see its crashes); no textures for callers |
 | GPU video processor (scaling, colour, deinterlacing) | partial | scaling and colour in the transcoder with `direct3D: true`; deinterlacing not checked |
 | Fragmented MP4 | no | |

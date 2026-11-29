@@ -58,6 +58,12 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     /// </summary>
     public int Direct3DFrames { get; private set; }
 
+    /// <summary>
+    /// The video encoder of the job that finished last, by the name <see cref="MediaFoundationCodecs.List"/> gives it, or
+    /// null when Media Foundation does not say which it was. Not meaningful while several jobs run on one transcoder.
+    /// </summary>
+    public string? VideoEncoder { get; private set; }
+
     /// <inheritdoc />
     public string Backend => MediaFoundationDeviceEnumerator.BackendName;
 
@@ -86,7 +92,8 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
     // ------------------------------------------------------------------ planning
 
-    private sealed record VideoJob(int Source, MediaCodec Codec, int Width, int Height, Rational FrameRate, int Bitrate, int KeyFrames);
+    private sealed record VideoJob(
+        int Source, MediaCodec Codec, int Width, int Height, Rational FrameRate, int Bitrate, int KeyFrames, string? Encoder);
 
     private sealed record AudioJob(int Source, int SampleRate, int Channels, int Bitrate);
 
@@ -98,7 +105,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         TimeSpan Start,
         TimeSpan? End);
 
-    private static Plan Resolve(TranscodeRequest request)
+    private Plan Resolve(TranscodeRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         var issues = new List<TranscodeIssue>();
@@ -180,6 +187,10 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     else if (Pick(info, encode.Source, MediaStreamKind.Video, Error) is { } source)
                     {
                         video = PlanVideo(source, encode.Settings, Error, Warn);
+                        if (video is { Encoder: { } named })
+                        {
+                            CheckEncoder(named, video.Codec, Error);
+                        }
                     }
 
                     break;
@@ -278,11 +289,6 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             Refuse($"Media Foundation encodes H.264 and HEVC video here, not {settings.Codec}");
         }
 
-        if (settings.EncoderName is not null)
-        {
-            Refuse("an encoder cannot be chosen by name through Media Foundation");
-        }
-
         if (settings.Options is { Count: > 0 })
         {
             Refuse("encoder options are not supported by Media Foundation");
@@ -348,7 +354,25 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             ? settings.BitrateBitsPerSecond
             : (int)Math.Clamp(width * (long)height * (long)Math.Max(rate.Value, 1d) / 12, 200_000, 60_000_000);
         var codec = settings.Codec == MediaCodec.Default ? MediaCodec.H264 : settings.Codec;
-        return new VideoJob(source.Index, codec, width, height, rate, bitrate, settings.KeyFrameInterval);
+        return new VideoJob(source.Index, codec, width, height, rate, bitrate, settings.KeyFrameInterval, settings.EncoderName);
+    }
+
+    private void CheckEncoder(string name, MediaCodec codec, Action<string> error)
+    {
+        var encoders = MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, codec);
+        if (encoders.FirstOrDefault(e => e.Name == name) is not { } encoder)
+        {
+            error($"there is no {codec} encoder named {name}; there are: {string.Join(", ", encoders.Select(e => e.Name))}");
+        }
+        else if (encoder.IsHardware && !_hardware)
+        {
+            error($"{name} is a hardware encoder and this transcoder was made without hardware encoders");
+        }
+
+        if (_direct3D)
+        {
+            error("an encoder cannot be chosen by name together with direct3D");
+        }
     }
 
     private static AudioJob? PlanAudio(MediaStreamInfo source, AudioOutputSettings settings, Action<string> error, Action<string> warn)
@@ -452,6 +476,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         MfApi.Startup();
         var clock = Stopwatch.StartNew();
         using var partial = PartialOutput.Begin(request.Output);
+        VideoEncoder = null;
         var warnings = plan.Issues.Where(i => i.Severity == TranscodeIssueSeverity.Warning).ToList();
 
         ComPtr device = default;
@@ -522,7 +547,8 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             var states = new Dictionary<uint, StreamState>();
             if (plan.Video is { } video)
             {
-                states[(uint)video.Source] = new StreamState(AddVideo(reader.Pointer, writer.Pointer, video), isVideo: true);
+                states[(uint)video.Source] = new StreamState(AddVideo(reader.Pointer, writer.Pointer, video, out var encoder), isVideo: true);
+                VideoEncoder = encoder;
             }
 
             if (plan.Audio is { } audio)
@@ -681,7 +707,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
     }
 
-    private static uint AddVideo(void* reader, void* writer, VideoJob job)
+    private static uint AddVideo(void* reader, void* writer, VideoJob job, out string? encoder)
     {
         // What the reader hands over: raw frames at the size and rate the encoder is to get.
         using var decoded = NewType(WinGuids.MediaTypeVideo, WinGuids.VideoNv12);
@@ -709,7 +735,10 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
             try
             {
-                HResult.ThrowIfFailed(Mf.SetInputMediaType(writer, index, current, parameters), "IMFSinkWriter::SetInputMediaType(video)");
+                var subtype = MediaFoundationFormatMap.ToEncoderSubtype(job.Codec);
+                HResult.ThrowIfFailed(
+                    EncoderChoice.SetInputType(writer, index, current, parameters, subtype, job.Encoder, out encoder),
+                    "IMFSinkWriter::SetInputMediaType(video)");
             }
             finally
             {

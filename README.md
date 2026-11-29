@@ -687,6 +687,22 @@ depends on the type; some take nothing. Tags were written on MP3, M4A, FLAC, WMA
 MKV, WebM, WAV, AAC, AVI, TS and GIF refused them. What is read and shown also depends on handlers other programs install.
 `tags` and `thumbnail` in the sample try them.
 
+**Codecs** of Media Foundation can be listed, and the video encoder chosen by the name the list gives:
+
+```csharp
+foreach (var codec in MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, MediaCodec.H264))
+{
+    Console.WriteLine($"{(codec.IsHardware ? "hardware" : "software")} {codec.Name}");
+}
+
+var settings = new VideoOutputSettings { Codec = MediaCodec.H264, EncoderName = "H264 Encoder MFT" };
+// after RunAsync, transcoder.VideoEncoder says which one ran
+```
+
+`MediaFoundationRecorder` takes `EncoderName` the same way. A named encoder that Windows cannot use for the stream is an
+error, never replaced by another. Names are as the drivers register them, odd characters included; `encoders` in the
+sample prints them. Audio encoders are not chosen.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp

@@ -35,7 +35,7 @@ static int Usage()
           rec-video <seconds>          capture video from the default camera
           rec-file <seconds> <file>    record the camera to a file
           rec-audio-file <sec> <file>  record audio to a file
-          encoders                     list Media Foundation encoders (Windows only)
+          encoders [codec]             list Media Foundation encoders and decoders, of one codec or all (Windows only)
           ds-filters                   probe every built-in DirectShow filter (Windows only)
           ds-graph <file>              build a DirectShow graph and print it (Windows only)
           ds-grab <file> [seconds]     grab frames out of a DirectShow graph (Windows only)
@@ -90,7 +90,7 @@ static int Run(string[] args)
             "thumbnail" => ShellCommand.Thumbnail(args),
             "window" => DesktopCommand.RunWindow(args),
             "proc-audio" => ProcessAudioCommand.Run(args),
-            "encoders" => ListEncoders(),
+            "encoders" => ListEncoders(args.Length > 1 ? Enum.Parse<MediaCodec>(args[1], ignoreCase: true) : MediaCodec.Default),
             "ds-filters" => ProbeDirectShowFilters(),
             "ds-graph" => ShowDirectShowGraph(Argument(args, 1, "file path")),
             "ds-grab" => GrabDirectShowFrames(Argument(args, 1, "file path"), Seconds(args, 2, 10)),
@@ -128,6 +128,29 @@ static int Run(string[] args)
         Console.Error.WriteLine($"Unexpected error: {ex.Message}");
         return 4;
     }
+}
+
+static int ListEncoders(MediaCodec codec)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("encoders is Windows only.");
+        return 2;
+    }
+
+    // Names may hold what the console code page lacks, and --vencoder takes them to the character.
+    Console.OutputEncoding = System.Text.Encoding.UTF8;
+    foreach (var kind in Enum.GetValues<MediaToolkitNet.Windows.MediaFoundationCodecKind>())
+    {
+        var list = MediaToolkitNet.Windows.MediaFoundationCodecs.List(kind, codec);
+        Console.WriteLine($"{kind}: {list.Count}");
+        foreach (var found in list)
+        {
+            Console.WriteLine($"  {(found.IsHardware ? "hardware" : "software")}  {found.Name}");
+        }
+    }
+
+    return 0;
 }
 
 static string Argument(string[] args, int index, string what) =>
@@ -425,48 +448,6 @@ static int RecordToFile(int seconds, string outputPath, MediaCodec codec)
 
     var size = File.Exists(outputPath) ? new FileInfo(outputPath).Length : 0;
     Console.WriteLine($"Frames written: {written}, dropped: {dropped}, file size: {size / 1024.0:0.0} KB");
-    return 0;
-}
-
-static unsafe int ListEncoders()
-{
-    if (!OperatingSystem.IsWindows())
-    {
-        return 2;
-    }
-
-    MediaToolkitNet.Windows.Native.MfApi.Startup();
-
-    foreach (var (label, category) in new[]
-             {
-                 ("video", MediaToolkitNet.Windows.Native.MfApi.CategoryVideoEncoder),
-                 ("audio", MediaToolkitNet.Windows.Native.MfApi.CategoryAudioEncoder),
-             })
-    {
-        void** activates;
-        uint count;
-        var hr = MediaToolkitNet.Windows.Native.MfApi.MFTEnumEx(
-            category, MediaToolkitNet.Windows.Native.MfApi.EnumFlagAll, null, null, &activates, &count);
-
-        Console.WriteLine($"Encoders ({label}): hr=0x{hr:X8}, found {count}");
-        if (hr < 0)
-        {
-            continue;
-        }
-
-        for (var i = 0u; i < count; i++)
-        {
-            // Most registered MFTs carry a friendly name, but the attribute is
-            // optional, so fall back rather than printing a blank line.
-            var name = MediaToolkitNet.Windows.Native.Mf.GetString(
-                activates[i], MediaToolkitNet.Windows.Native.WinGuids.MftFriendlyName);
-            Console.WriteLine($"  {name ?? "(unnamed MFT)"}");
-            MediaToolkitNet.Interop.Com.Com.Release(activates[i]);
-        }
-
-        MediaToolkitNet.Interop.Com.Ole32.CoTaskMemFree(activates);
-    }
-
     return 0;
 }
 
