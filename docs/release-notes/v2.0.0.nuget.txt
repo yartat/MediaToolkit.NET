@@ -40,6 +40,7 @@ GStreamer 1.26.2 (WSL). Every new struct layout is confirmed at run time. GStrea
 the pixels of a window from the X server, and the sound from the sound server's monitor; nvh264enc ran on an RTX 4070.
 FIXED in MediaToolkitNet.GStreamer: a trimming transcode that now and then failed with "Internal data stream error", and
 a prober that now and then lost the language and title of a subtitle track.
+FIXED in MediaToolkitNet.Windows: WasapiRenderer.Drain returned about 20 ms before the end was played in shared mode.
 
 CHANGED: MediaFoundationRecorder honours KeyFrameInterval, throws NotSupportedException for Options, Quality and an unwritable SampleFormat that it used to ignore, writes AAC for MediaCodec.Default sound, writes PCM, and refuses frames that differ from their stream's size or format.
 

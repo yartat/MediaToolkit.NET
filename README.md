@@ -663,7 +663,8 @@ each mode.
 **Playback position.** `WasapiRenderer.Position` is how much of what `Write` took has been played, by the device's own
 clock, and `Latency` how much is still queued, which is how long it takes for what is written now to be heard; both work in
 all three modes and go back to zero on `Stop`. Silence, whether added by the renderer or played because no data came, is
-not counted, so a picture timed by `Position` stays with the sound across a gap.
+not counted, so a picture timed by `Position` stays with the sound across a gap. `Drain` returns when `Latency` has come to
+zero, so a `Stop` right after it cuts nothing off.
 
 **Transcoding on the graphics card.** `new MediaFoundationTranscoder(direct3D: true)` gives Media Foundation a Direct3D 11
 device, so that decoder, scaler and encoder pass pictures to each other without copying them to memory. On one machine a 4K

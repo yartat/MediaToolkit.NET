@@ -438,6 +438,7 @@ public class WasapiModeTests
         (played + renderer.Latency).Should().BeCloseTo(total, TimeSpan.FromMilliseconds(2));
 
         renderer.Drain();
+        renderer.Latency.Should().BeLessThan(TimeSpan.FromMilliseconds(1), "Drain returns when the end has been played, not before");
         renderer.Position.Should().BeCloseTo(total, TimeSpan.FromMilliseconds(50), "all of it has been played");
         renderer.Position.Should().BeLessThanOrEqualTo(total, "the silence the renderer adds is not the caller's");
 

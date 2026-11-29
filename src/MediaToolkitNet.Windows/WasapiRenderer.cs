@@ -471,9 +471,28 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             return;
         }
 
-        while (_running && FreeFrames() < _bufferFrames)
+        // An empty buffer is not the end: the engine and the device still hold the last of it, so the clock decides.
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        var last = 0UL;
+        while (_running)
         {
-            _bufferReady.WaitOne(100);
+            var played = PlayedOfWritten();
+            if (played >= _written)
+            {
+                return;
+            }
+
+            if (played != last)
+            {
+                last = played;
+                waited.Restart();
+            }
+            else if (waited.Elapsed > TimeSpan.FromSeconds(2))
+            {
+                throw new MediaToolkitNetException(Backend, "the device's clock stopped moving", 0);
+            }
+
+            Thread.Sleep(1);
         }
     }
 
