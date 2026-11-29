@@ -35,6 +35,7 @@ static int Usage()
           rec-video <seconds>          capture video from the default camera
           rec-file <seconds> <file>    record the camera to a file
           rec-audio-file <sec> <file>  record audio to a file
+                                       either takes --fragmented: an MP4 that plays even if the recording is cut off (Windows only)
           encoders [codec]             list Media Foundation encoders and decoders, of one codec or all (Windows only)
           ds-filters                   probe every built-in DirectShow filter (Windows only)
           ds-graph <file>              build a DirectShow graph and print it (Windows only)
@@ -107,9 +108,10 @@ static int Run(string[] args)
             "gst-compose" => ComposeWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
             "gst-screen" => CaptureScreenWithGStreamer(Seconds(args, 1, 3), args),
             "gst-rec" => RecordWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3), args),
-            "rec-audio-file" => RecordAudioToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path")),
+            "rec-audio-file" => RecordAudioToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path"), args.Contains("--fragmented")),
             "rec-file" => RecordToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path"),
-                args.Length > 3 ? Enum.Parse<MediaCodec>(args[3], ignoreCase: true) : MediaCodec.H264),
+                args.Length > 3 && args[3] != "--fragmented" ? Enum.Parse<MediaCodec>(args[3], ignoreCase: true) : MediaCodec.H264,
+                args.Contains("--fragmented")),
             _ => Usage(),
         };
     }
@@ -152,6 +154,12 @@ static int ListEncoders(MediaCodec codec)
 
     return 0;
 }
+
+// Fragments are a choice of the Media Foundation recorder alone, so asking for them chooses it.
+static IMediaRecorder CreateFileRecorder(string outputPath, bool fragmented) =>
+    !fragmented ? MediaToolkitNetBackends.CreateRecorder(outputPath)
+    : OperatingSystem.IsWindows() ? new MediaToolkitNet.Windows.MediaFoundationRecorder(outputPath, fragmented: true)
+    : throw new ArgumentException("--fragmented is Windows only.");
 
 static string Argument(string[] args, int index, string what) =>
     index < args.Length ? args[index] : throw new ArgumentException($"Missing argument: {what}.");
@@ -411,10 +419,10 @@ static int RecordVideo(int seconds)
     return 0;
 }
 
-static int RecordToFile(int seconds, string outputPath, MediaCodec codec)
+static int RecordToFile(int seconds, string outputPath, MediaCodec codec, bool fragmented)
 {
     using var capture = MediaToolkitNetBackends.CreateVideoCapture(VideoCaptureSettings.Default);
-    using var recorder = MediaToolkitNetBackends.CreateRecorder(outputPath);
+    using var recorder = CreateFileRecorder(outputPath, fragmented);
 
     Console.WriteLine($"Capture: {capture.Backend}, format {capture.Format}");
     Console.WriteLine($"Recording: {recorder.Backend} -> {outputPath}");
@@ -451,11 +459,11 @@ static int RecordToFile(int seconds, string outputPath, MediaCodec codec)
     return 0;
 }
 
-static int RecordAudioToFile(int seconds, string outputPath)
+static int RecordAudioToFile(int seconds, string outputPath, bool fragmented)
 {
     var requested = AudioCaptureSettings.Default;
     using var capture = MediaToolkitNetBackends.CreateAudioCapture(requested);
-    using var recorder = MediaToolkitNetBackends.CreateRecorder(outputPath);
+    using var recorder = CreateFileRecorder(outputPath, fragmented);
 
     Console.WriteLine($"Capture: {capture.Backend}, format {capture.Format}");
     Console.WriteLine($"Recording: {recorder.Backend} -> {outputPath}");

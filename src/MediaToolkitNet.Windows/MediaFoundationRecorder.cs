@@ -51,9 +51,21 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     private bool _disposed;
 
     /// <summary>Creates a recorder writing to <paramref name="outputPath"/>.</summary>
-    public MediaFoundationRecorder(string outputPath)
+    /// <param name="outputPath">The file; its extension chooses the container.</param>
+    /// <param name="fragmented">
+    /// Writes an MP4 in fragments, each complete in itself, so that what was recorded can be played even when the
+    /// recording was never stopped. <c>.mp4</c>, <c>.m4v</c> and <c>.m4a</c> only.
+    /// </param>
+    public MediaFoundationRecorder(string outputPath, bool fragmented = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+
+        // The container is set by hand here, whatever the name says, so a name that promises another one is refused.
+        if (fragmented && Path.GetExtension(outputPath).ToLowerInvariant() is not (".mp4" or ".m4v" or ".m4a"))
+        {
+            throw new ArgumentException("Only .mp4, .m4v and .m4a can be written in fragments.", nameof(outputPath));
+        }
+
         MfApi.Startup();
 
         void* attributes;
@@ -61,6 +73,12 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         try
         {
             Mf.SetUint32(attributes, WinGuids.EnableHardwareTransforms, 1);
+            if (fragmented)
+            {
+                HResult.ThrowIfFailed(
+                    Mf.SetGuid(attributes, WinGuids.TranscodeContainerType, WinGuids.ContainerFragmentedMp4),
+                    "SetGUID(MF_TRANSCODE_CONTAINERTYPE)");
+            }
 
             void* writer;
             HResult.ThrowIfFailed(

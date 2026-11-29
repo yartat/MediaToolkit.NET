@@ -18,6 +18,12 @@ public static class WinGuids
 {
     // ------------------------------------------------------------- interfaces
 
+    /// <summary>MF_TRANSCODE_CONTAINERTYPE.</summary>
+    public static readonly Guid TranscodeContainerType = new("150ff23f-4abc-478b-ac4f-e1916fba1cca");
+
+    /// <summary>MFTranscodeContainerType_FMPEG4.</summary>
+    public static readonly Guid ContainerFragmentedMp4 = new("9ba876f1-419f-4b77-a1e0-35959d9d4004");
+
     /// <summary>IID_IMFAttributes.</summary>
     public static readonly Guid IMFAttributes = new("2cd2d921-c447-44a7-a13c-4adabfc247e3");
 

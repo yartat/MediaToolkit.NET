@@ -703,6 +703,11 @@ var settings = new VideoOutputSettings { Codec = MediaCodec.H264, EncoderName = 
 error, never replaced by another. Names are as the drivers register them, odd characters included; `encoders` in the
 sample prints them. Audio encoders are not chosen.
 
+**Fragmented MP4.** `new MediaFoundationRecorder("meeting.mp4", fragmented: true)` writes the file in fragments, so what
+was recorded can be played even if the process dies before `Stop`: in a test of ten seconds, all but two frames. A file
+that was cut off has no length of its own (Windows reports zero and cannot seek in it, though it plays and transcodes it);
+transcoding or remuxing it gives an ordinary file. `.mp4`, `.m4v` and `.m4a` only; `--fragmented` in the sample.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp

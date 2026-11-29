@@ -128,9 +128,46 @@ public class MediaFoundationRecorderTests
         }
     }
 
-    private static unsafe void Record(string path, AudioEncodingSettings settings)
+    [MediaFoundationFact]
+    public void AFragmentedRecordingCanBePlayedAfterTheProcessWasKilled()
     {
-        using var recorder = new MediaFoundationRecorder(path);
+        using var media = new TestMedia();
+        var path = media.PathTo("killed.mp4");
+
+        var outcome = ChildProbe.Run("mf-killed-recording", path);
+
+        outcome.Value("written").Should().Be("250", outcome.Output);
+        outcome.Value("finished").Should().BeNull("the process is to die before it can finish anything");
+        FfmpegProgram.Count(path, string.Empty).Should().BeGreaterThan(200, "only the last fragment may be lost");
+    }
+
+    [MediaFoundationFact]
+    public void AFinishedFragmentedRecordingHoldsEverythingInFragments()
+    {
+        using var media = new TestMedia();
+        var path = media.PathTo("fragmented.mp4");
+
+        Record(path, new AudioEncodingSettings(Sound), fragmented: true);
+
+        var bytes = File.ReadAllBytes(path);
+        bytes.AsSpan().IndexOf("moof"u8).Should().BePositive("a fragmented MP4 is made of movie fragments");
+        new FFmpegProber().Probe(path).Duration.Should().BeCloseTo(TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(250));
+        new MediaFoundationProber().Probe(path).Duration.Should().BeCloseTo(TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(250));
+    }
+
+    [MediaFoundationFact]
+    public void OnlyAnMp4CanBeFragmented()
+    {
+        using var media = new TestMedia();
+
+        var other = () => new MediaFoundationRecorder(media.PathTo("sound.wav"), fragmented: true);
+
+        other.Should().Throw<ArgumentException>().WithMessage("*.mp4*");
+    }
+
+    private static unsafe void Record(string path, AudioEncodingSettings settings, bool fragmented = false)
+    {
+        using var recorder = new MediaFoundationRecorder(path, fragmented);
         var stream = recorder.AddAudioStream(settings);
         recorder.Start();
         var format = settings.Format;

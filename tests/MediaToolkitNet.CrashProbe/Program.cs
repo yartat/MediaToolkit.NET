@@ -4,9 +4,13 @@
 #endregion
 
 using System.Diagnostics;
+using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
+using MediaToolkitNet.Abstractions.Recording;
 using MediaToolkitNet.FFmpeg;
 using MediaToolkitNet.Interop;
+using MediaToolkitNet.Windows;
 
 // usage: CrashProbe <scenario> <media file>
 // Prints "RESULT key=value" lines; exits 0 when it got to the end.
@@ -38,6 +42,9 @@ switch (scenario)
     case "reconfigure-bitrate":
         ReconfigureBitrate(media);
         break;
+    case "mf-killed-recording":
+        KilledRecording(media);
+        break;
     case "wasapi-prefill":
         WasapiPrefill();
         break;
@@ -48,6 +55,41 @@ switch (scenario)
 
 Console.WriteLine("RESULT finished=true");
 return 0;
+
+// Records ten seconds into a fragmented MP4 and dies without Stop, as a crashed application would.
+static unsafe void KilledRecording(string output)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    var video = new VideoFormat(320, 240, PixelFormat.Bgra32, new Rational(25, 1));
+    var audio = new AudioFormat(48000, 2, SampleFormat.S16);
+    var recorder = new MediaFoundationRecorder(output, fragmented: true);
+    var v = recorder.AddVideoStream(new VideoEncodingSettings(video, MediaCodec.H264, 1_000_000, 25));
+    var a = recorder.AddAudioStream(new AudioEncodingSettings(audio));
+    recorder.Start();
+
+    var picture = new byte[320 * 240 * 4];
+    var sound = new byte[1920 * 4];
+    fixed (byte* p = picture)
+    fixed (byte* s = sound)
+    {
+        for (var i = 0; i < 250; i++)
+        {
+            var at = TimeSpan.FromMilliseconds(40 * i);
+            recorder.WriteVideo(v, new VideoFrame(video, at, p, 320 * 4));
+            recorder.WriteAudio(a, new AudioFrame(audio, at, 1920, s));
+        }
+    }
+
+    // Time for the writer's own threads to put what they were given on disk.
+    Thread.Sleep(3000);
+    Console.WriteLine("RESULT written=250");
+    Console.Out.Flush();
+    Process.GetCurrentProcess().Kill();
+}
 
 static void FailedHandlerThrows(string media)
 {
