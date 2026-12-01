@@ -622,7 +622,9 @@ sample tries it.
 
 `GStreamerTimeline` **edits files** with GStreamer Editing Services (`libges-1.0-0` on Debian; `IsAvailable` says whether
 it is there): clips, or parts of them, placed on layers and rendered into one file. Layer 0 lies over layer 1; with
-`AutoTransition`, clips of one layer that overlap cross-fade. Where `libges` is installed, it is initialised together
+`AutoTransition`, clips of one layer that overlap cross-fade. `AddEffect` on a clip passes it through elements
+(`videobalance saturation=0`, `volume volume=0.5`), and `AddTitle` puts white text near the bottom of what lies under
+it. Let clips and titles begin and end on whole frames: a file with an edge between two may not seek. Where `libges` is installed, it is initialised together
 with GStreamer, timeline or not (a few milliseconds): initialised later, while another thread loads a plugin, it
 deadlocks. An application that also calls GStreamer by itself should let the library initialise first.
 

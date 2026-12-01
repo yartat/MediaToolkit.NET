@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using FluentAssertions;
 using MediaToolkitNet.Abstractions;
@@ -45,17 +46,35 @@ public class GStreamerTimelineTests
         return path;
     }
 
-    private static (int Red, int Blue) ColourAt(string path, double seconds)
+    private static (int Red, int Blue) ColourAt(string path, double seconds, double across = 0.5)
     {
         using var reader = FFmpegMediaReader.Open(path, new MediaReaderOptions { VideoPixelFormat = PixelFormat.Bgra32 });
         var colour = (0, 0);
         reader.Video!.TryReadAt(TimeSpan.FromSeconds(seconds), (in VideoFrame f) =>
         {
             var row = f.GetPlane(0);
-            var middle = (f.Format.Height / 2 * f.Stride(0)) + (f.Format.Width / 2 * 4);
+            var middle = (f.Format.Height / 2 * f.Stride(0)) + ((int)(f.Format.Width * across) * 4);
             colour = (row[middle + 2], row[middle]);
         }).Should().BeTrue();
         return colour;
+    }
+
+    // The largest sample of a file's sound.
+    private static int Peak(string path)
+    {
+        using var reader = FFmpegMediaReader.Open(path, new MediaReaderOptions { AudioSampleFormat = SampleFormat.S16 });
+        var peak = 0;
+        while (reader.Audio!.TryReadNext((in AudioFrame f) =>
+               {
+                   foreach (var sample in MemoryMarshal.Cast<byte, short>(f.Interleaved))
+                   {
+                       peak = Math.Max(peak, Math.Abs((int)sample));
+                   }
+               }))
+        {
+        }
+
+        return peak;
     }
 
     private static void ShouldBeRed((int Red, int Blue) colour) => (colour.Red > 180 && colour.Blue < 70).Should().BeTrue($"{colour} is red");
@@ -179,6 +198,64 @@ public class GStreamerTimelineTests
         odd.Should().Throw<ArgumentOutOfRangeException>();
         still.Should().Throw<ArgumentOutOfRangeException>();
         surround.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [GStreamerTimelineFact]
+    public void EffectsChangeWhatAClipShowsAndSounds()
+    {
+        using var media = new TestMedia();
+        var plain = media.PathTo("plain.webm");
+        var changed = media.PathTo("changed.webm");
+        using var timeline = new GStreamerTimeline();
+        var clip = timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        timeline.Render(plain, WebM);
+
+        clip.AddEffect("videobalance saturation=0");
+        clip.AddEffect("volume volume=0.25");
+        timeline.Render(changed, WebM);
+
+        var grey = ColourAt(changed, 0.5);
+        Math.Abs(grey.Red - grey.Blue).Should().BeLessThan(20, $"{grey} has no colour left");
+        ((double)Peak(changed) / Peak(plain)).Should().BeInRange(0.18, 0.35);
+        var unknown = () => clip.AddEffect("nosuchelement");
+        unknown.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("nosuchelement");
+    }
+
+    [GStreamerTimelineFact]
+    public void ATitleIsWrittenOverWhatLiesUnderIt()
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("title.webm");
+        using var timeline = new GStreamerTimeline();
+        // Half a second has to be a whole frame, or the file does not seek.
+        timeline.SetVideoFormat(320, 240, new Rational(20, 1));
+        var title = timeline.AddTitle("MMMM", TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(1), font: "Sans Bold 40");
+        timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1.5), layer: 1);
+
+        title.Duration.Should().Be(TimeSpan.FromSeconds(1));
+        timeline.Render(output, WebM);
+
+        White(output, 0.2).Should().Be(0, "the title has not begun");
+        White(output, 1.0).Should().BeGreaterThan(300, "the letters are white");
+        ShouldBeRed(ColourAt(output, 1.0, across: 0.03));
+
+        int White(string path, double seconds)
+        {
+            using var reader = FFmpegMediaReader.Open(path, new MediaReaderOptions { VideoPixelFormat = PixelFormat.Bgra32 });
+            var white = 0;
+            reader.Video!.TryReadAt(TimeSpan.FromSeconds(seconds), (in VideoFrame f) =>
+            {
+                for (var y = 0; y < f.Format.Height; y++)
+                {
+                    var row = f.GetPlane(0).Slice(y * f.Stride(0), f.Format.Width * 4);
+                    for (var x = 0; x < row.Length; x += 4)
+                    {
+                        white += row[x] > 180 && row[x + 1] > 180 && row[x + 2] > 180 ? 1 : 0;
+                    }
+                }
+            }).Should().BeTrue();
+            return white;
+        }
     }
 
     [GStreamerTimelineFact]

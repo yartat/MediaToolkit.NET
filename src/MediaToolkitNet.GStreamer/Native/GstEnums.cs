@@ -326,6 +326,9 @@ public static class GstTypes
     /// <summary>G_TYPE_STRING, the fundamental type 16 shifted by G_TYPE_FUNDAMENTAL_SHIFT.</summary>
     public const nuint String = 16 << 2;
 
+    /// <summary>G_TYPE_UINT, the fundamental type 7.</summary>
+    internal const nuint UInt = 7 << 2;
+
     /// <summary>sizeof(GValue): a GType and two 8-byte data slots.</summary>
     public const int ValueSize = 24;
 

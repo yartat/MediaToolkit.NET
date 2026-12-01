@@ -36,6 +36,10 @@ internal static unsafe class GstEditing
     public static delegate* unmanaged[Cdecl]<void*, void*, void*> TimelineGetPadForTrack;
     public static delegate* unmanaged[Cdecl]<void*, void*> TrackGetCaps;
     public static delegate* unmanaged[Cdecl]<void*, void*, void> TrackUpdateRestrictionCaps;
+    public static delegate* unmanaged[Cdecl]<byte*, void*> EffectNew;
+    public static delegate* unmanaged[Cdecl]<void*> TitleClipNew;
+    public static delegate* unmanaged[Cdecl]<void*, void*, int> ContainerAdd;
+    public static delegate* unmanaged[Cdecl]<void*, byte*, byte*, int> SetChildProperty;
 
     public static bool IsAvailable
     {
@@ -109,6 +113,10 @@ internal static unsafe class GstEditing
         TimelineGetPadForTrack = (delegate* unmanaged[Cdecl]<void*, void*, void*>)ges.GetExport("ges_timeline_get_pad_for_track");
         TrackGetCaps = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_track_get_caps");
         TrackUpdateRestrictionCaps = (delegate* unmanaged[Cdecl]<void*, void*, void>)ges.GetExport("ges_track_update_restriction_caps");
+        EffectNew = (delegate* unmanaged[Cdecl]<byte*, void*>)ges.GetExport("ges_effect_new");
+        TitleClipNew = (delegate* unmanaged[Cdecl]<void*>)ges.GetExport("ges_title_clip_new");
+        ContainerAdd = (delegate* unmanaged[Cdecl]<void*, void*, int>)ges.GetExport("ges_container_add");
+        SetChildProperty = (delegate* unmanaged[Cdecl]<void*, byte*, byte*, int>)ges.GetExport("ges_timeline_element_set_child_property");
         _loaded = true;
     }
 }

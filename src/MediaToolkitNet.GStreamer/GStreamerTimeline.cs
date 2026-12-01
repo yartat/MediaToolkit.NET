@@ -38,6 +38,30 @@ public sealed unsafe class GStreamerClip
     /// <summary>Where in its file it begins.</summary>
     public TimeSpan InPoint => Read(GstEditing.GetInPoint);
 
+    /// <summary>
+    /// Passes the clip's picture or sound through elements, in the order added: <c>videobalance saturation=0</c>,
+    /// <c>volume volume=0.5</c>. Written as <c>gst-launch</c> writes a bin with one input and one output.
+    /// </summary>
+    /// <param name="description">The elements.</param>
+    /// <exception cref="MediaToolkitNetException">The description names an element or a property there is none of.</exception>
+    public void AddEffect(string description)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(description);
+        _timeline.EnsureUsable();
+        if (_clip is null)
+        {
+            throw new InvalidOperationException("The clip was removed.");
+        }
+
+        Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var text = new Utf8Scoped(description, scratch);
+        var effect = GstEditing.EffectNew(text.Pointer);
+        if (effect is null || GstEditing.ContainerAdd(_clip, effect) == 0)
+        {
+            throw new MediaToolkitNetException(GstConstants.BackendName, $"the clip does not take the effect {description}.", 0);
+        }
+    }
+
     /// <summary>Takes the clip off the timeline.</summary>
     public void Remove()
     {
@@ -65,6 +89,10 @@ public sealed unsafe class GStreamerClip
 /// <remarks>
 /// Editing Services belongs to a thread: use a timeline and its clips only from the thread that made it, so not across
 /// an <c>await</c>. Layer 0 lies over layer 1, which lies over layer 2.
+/// <para>
+/// Let clips, titles and their ends fall on whole frames (at 30 frames a second, multiples of a thirtieth of a second):
+/// an edge between two frames leaves a short one, and a WebM or Matroska file with one may not seek.
+/// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
 public sealed unsafe class GStreamerTimeline : IDisposable
@@ -169,12 +197,7 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         }
 
         EnsureUsable();
-        while (_layers.Count <= layer)
-        {
-            var added = GstEditing.TimelineAppendLayer(_timeline);
-            GstEditing.LayerSetAutoTransition(added, _autoTransition ? 1 : 0);
-            _layers.Add((nint)added);
-        }
+        var target = LayerAt(layer);
 
         Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
         using var uri = new Utf8Scoped(GStreamerProber.ToUri(uriOrPath), scratch);
@@ -206,13 +229,51 @@ public sealed unsafe class GStreamerTimeline : IDisposable
             throw Refused($"{uriOrPath} is shorter than the part asked of it.");
         }
 
-        if (GstEditing.LayerAddClip((void*)_layers[layer], clip) == 0)
+        if (GstEditing.LayerAddClip(target, clip) == 0)
         {
             throw Refused($"layer {layer} did not take {uriOrPath}: it cannot hold three clips at one time.");
         }
 
         _clips++;
-        return new GStreamerClip(this, (void*)_layers[layer], clip);
+        return new GStreamerClip(this, target, clip);
+    }
+
+    /// <summary>
+    /// Puts white text over what lies under it, near the bottom and centred across.
+    /// </summary>
+    /// <param name="text">What it says.</param>
+    /// <param name="start">Where on the timeline it begins.</param>
+    /// <param name="duration">How long it shows.</param>
+    /// <param name="layer">0 is on top, where a title usually goes.</param>
+    /// <param name="font">A Pango font description, such as <c>Sans Bold 48</c>.</param>
+    /// <exception cref="MediaToolkitNetException">The layer already has two clips there.</exception>
+    public GStreamerClip AddTitle(string text, TimeSpan start, TimeSpan duration, int layer = 0, string? font = null)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        ArgumentOutOfRangeException.ThrowIfLessThan(start, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(layer);
+        EnsureUsable();
+        var target = LayerAt(layer);
+        var clip = GstEditing.TitleClipNew();
+        GstEditing.SetStart(clip, Nanoseconds(start));
+        GstEditing.SetDuration(clip, Nanoseconds(duration));
+        if (GstEditing.LayerAddClip(target, clip) == 0)
+        {
+            throw Refused($"layer {layer} did not take the title: it cannot hold three clips at one time.");
+        }
+
+        // The title's settings belong to what the layer made for it, so they are set once it is on the layer.
+        // Without this the title stands on an opaque white that hides everything under it.
+        SetNumber(clip, "background", 0);
+        SetText(clip, "text", text);
+        if (font is not null)
+        {
+            SetText(clip, "font-desc", font);
+        }
+
+        _clips++;
+        return new GStreamerClip(this, target, clip);
     }
 
     /// <summary>Renders the timeline into a file, and returns when it is written.</summary>
@@ -318,6 +379,54 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         }
 
         ObjectDisposedException.ThrowIf(_timeline is null, this);
+    }
+
+    private void* LayerAt(int layer)
+    {
+        while (_layers.Count <= layer)
+        {
+            var added = GstEditing.TimelineAppendLayer(_timeline);
+            GstEditing.LayerSetAutoTransition(added, _autoTransition ? 1 : 0);
+            _layers.Add((nint)added);
+        }
+
+        return (void*)_layers[layer];
+    }
+
+    private static void SetText(void* clip, string property, string text)
+    {
+        Span<byte> nameScratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        Span<byte> textScratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var name = new Utf8Scoped(property, nameScratch);
+        using var content = new Utf8Scoped(text, textScratch);
+
+        // A GValue has to be zeroed before g_value_init.
+        var value = stackalloc byte[GstTypes.ValueSize];
+        new Span<byte>(value, GstTypes.ValueSize).Clear();
+        Gst.g_value_init(value, GstTypes.String);
+        Gst.g_value_set_string(value, content.Pointer);
+        var taken = GstEditing.SetChildProperty(clip, name.Pointer, value);
+        Gst.g_value_unset(value);
+        if (taken == 0)
+        {
+            throw Refused($"the title does not take its {property}.");
+        }
+    }
+
+    private static void SetNumber(void* clip, string property, uint number)
+    {
+        Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var name = new Utf8Scoped(property, scratch);
+        var value = stackalloc byte[GstTypes.ValueSize];
+        new Span<byte>(value, GstTypes.ValueSize).Clear();
+        Gst.g_value_init(value, GstTypes.UInt);
+        Gst.g_value_set_uint(value, number);
+        var taken = GstEditing.SetChildProperty(clip, name.Pointer, value);
+        Gst.g_value_unset(value);
+        if (taken == 0)
+        {
+            throw Refused($"the title does not take its {property}.");
+        }
     }
 
     // Changes the fields named and keeps the others the track has.
