@@ -35,6 +35,7 @@ internal static unsafe class GstEditing
     public static delegate* unmanaged[Cdecl]<void*, void*> TimelineGetTracks;
     public static delegate* unmanaged[Cdecl]<void*, void*, void*> TimelineGetPadForTrack;
     public static delegate* unmanaged[Cdecl]<void*, void*> TrackGetCaps;
+    public static delegate* unmanaged[Cdecl]<void*, void*, void> TrackUpdateRestrictionCaps;
 
     public static bool IsAvailable
     {
@@ -107,6 +108,7 @@ internal static unsafe class GstEditing
         TimelineGetTracks = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_timeline_get_tracks");
         TimelineGetPadForTrack = (delegate* unmanaged[Cdecl]<void*, void*, void*>)ges.GetExport("ges_timeline_get_pad_for_track");
         TrackGetCaps = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_track_get_caps");
+        TrackUpdateRestrictionCaps = (delegate* unmanaged[Cdecl]<void*, void*, void>)ges.GetExport("ges_track_update_restriction_caps");
         _loaded = true;
     }
 }

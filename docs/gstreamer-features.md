@@ -64,7 +64,7 @@ Out of scope here, because they implement shared interfaces: `GStreamerPlayer`, 
 | 37 | Network statistics (SRT, RTP, RTSP) | Partial | `GetValue("stats")` and `Emit`; `multiudpsink` and `srtsrc` tried, RTP and RTSP not |
 | 38 | Device hot-plug monitoring (`GstDeviceMonitor`) | Partial | `GStreamerDeviceMonitor`; listing tried, the added and removed events not |
 | 39 | Zero-copy memory (DMABuf, GL, CUDA) | Partial | `PushNoCopy`, `PushDmaBuf`, `DmaBufFd`; DMABuf tried with `memfd` only; no GL or CUDA |
-| 40 | Editing timeline (GStreamer Editing Services) | Partial | `GStreamerTimeline`: clips, layers, cross-fade, render; fixed 1280x720 at 30 fps; no effects, titles, preview or project files |
+| 40 | Editing timeline (GStreamer Editing Services) | Partial | `GStreamerTimeline`: clips, layers, cross-fade, output size and rates, render; no effects, titles, preview or project files |
 | 41 | Elements written in .NET | Partial | `GStreamerTransform`: in-place transforms only; no sources, sinks, properties or format changes |
 
 ## Suggested order

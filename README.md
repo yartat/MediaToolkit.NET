@@ -636,7 +636,8 @@ timeline.Render("edit.webm", "video/webm:video/x-vp8:audio/x-vorbis", progress, 
 
 The profile is `encodebin`'s: `container:video:audio`, as caps. `Render` returns when the file is written, and writes
 beside the target, so a failed or cancelled render leaves what was there. The picture is 1280x720 at 30 frames a second
-in BT.601 colours, and the sound 44.1 kHz stereo, whatever the sources are. A timeline belongs to the thread that made it: do not use it across an `await`.
+in BT.601 colours, and the sound 44.1 kHz stereo, whatever the sources are, unless `SetVideoFormat(width, height,
+frameRate)` or `SetAudioFormat(sampleRate, channels)` (one or two channels) say otherwise. A timeline belongs to the thread that made it: do not use it across an `await`.
 
 ## Windows features
 

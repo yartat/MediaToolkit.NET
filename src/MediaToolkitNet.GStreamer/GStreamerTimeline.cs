@@ -3,8 +3,10 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Globalization;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Transcoding;
 using MediaToolkitNet.GStreamer.Native;
 using MediaToolkitNet.GStreamer.Transcoding;
@@ -116,6 +118,34 @@ public sealed unsafe class GStreamerTimeline : IDisposable
             GstEditing.TimelineCommit(_timeline);
             return new TimeSpan((long)(GstEditing.TimelineGetDuration(_timeline) / GstConstants.NanosecondsPerTick));
         }
+    }
+
+    /// <summary>The picture the timeline is rendered at; 1280x720 at 30 frames a second until set.</summary>
+    /// <param name="width">Even, as 4:2:0 video has to be.</param>
+    /// <param name="height">Even.</param>
+    /// <param name="frameRate">Frames a second.</param>
+    public void SetVideoFormat(int width, int height, Rational frameRate)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        ArgumentOutOfRangeException.ThrowIfNotEqual(width % 2, 0, nameof(width));
+        ArgumentOutOfRangeException.ThrowIfNotEqual(height % 2, 0, nameof(height));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameRate.Numerator, nameof(frameRate));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameRate.Denominator, nameof(frameRate));
+        Restrict("video", string.Create(
+            CultureInfo.InvariantCulture,
+            $"video/x-raw,width={width},height={height},framerate={frameRate.Numerator}/{frameRate.Denominator}"));
+    }
+
+    /// <summary>The sound the timeline is rendered at; 44.1 kHz stereo until set.</summary>
+    /// <param name="sampleRate">Samples a second.</param>
+    /// <param name="channels">1 or 2.</param>
+    public void SetAudioFormat(int sampleRate, int channels)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(sampleRate);
+        ArgumentOutOfRangeException.ThrowIfLessThan(channels, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(channels, 2);
+        Restrict("audio", string.Create(CultureInfo.InvariantCulture, $"audio/x-raw,rate={sampleRate},channels={channels}"));
     }
 
     /// <summary>Puts a file, or part of one, on the timeline.</summary>
@@ -288,6 +318,39 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         }
 
         ObjectDisposedException.ThrowIf(_timeline is null, this);
+    }
+
+    // Changes the fields named and keeps the others the track has.
+    private void Restrict(string media, string caps)
+    {
+        EnsureUsable();
+        Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var text = new Utf8Scoped(caps, scratch);
+        var restriction = Gst.gst_caps_from_string(text.Pointer);
+        var tracks = GstEditing.TimelineGetTracks(_timeline);
+        for (var node = tracks; node is not null; node = GstLayout.NextListNode(node))
+        {
+            var track = GstLayout.DataOfListNode(node);
+            if (IsMedia(track, media))
+            {
+                GstEditing.TrackUpdateRestrictionCaps(track, restriction);
+            }
+
+            Gst.gst_object_unref(track);
+        }
+
+        if (tracks is not null)
+        {
+            Gst.g_list_free(tracks);
+        }
+
+        Gst.gst_mini_object_unref(restriction);
+    }
+
+    private static bool IsMedia(void* track, string media)
+    {
+        var caps = GstEditing.TrackGetCaps(track);
+        return caps is not null && GStreamerCaps.From(caps).Structures[0].Name.StartsWith(media, StringComparison.Ordinal);
     }
 
     // The output pad of each track, and the kind of encoder input it needs. Their names count up across every timeline

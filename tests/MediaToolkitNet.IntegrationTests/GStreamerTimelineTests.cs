@@ -147,6 +147,41 @@ public class GStreamerTimelineTests
     }
 
     [GStreamerTimelineFact]
+    public void TheSizeAndRatesAskedForAreWritten()
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("small.webm");
+        using var timeline = new GStreamerTimeline();
+        timeline.SetAudioFormat(48000, 1);
+        timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        timeline.SetVideoFormat(320, 240, new Rational(25, 1));
+
+        timeline.Render(output, WebM);
+
+        var info = new FFmpegProber().Probe(output);
+        var video = info.OfKind(MediaStreamKind.Video).Should().ContainSingle().Which.Video!.Value;
+        (video.Width, video.Height).Should().Be((320, 240));
+        video.FrameRate.Value.Should().BeApproximately(25, 0.1);
+        var audio = info.OfKind(MediaStreamKind.Audio).Should().ContainSingle().Which.Audio!.Value;
+        (audio.SampleRate, audio.Channels).Should().Be((48000, 1));
+        ShouldBeRed(ColourAt(output, 0.5));
+
+        // The clip is 160x120: it has to fill the larger picture, not sit in a corner of it.
+        using var reader = FFmpegMediaReader.Open(output, new MediaReaderOptions { VideoPixelFormat = PixelFormat.Bgra32 });
+        var corner = 0;
+        reader.Video!.TryReadAt(TimeSpan.FromSeconds(0.5), (in VideoFrame f) => corner = f.GetPlane(0)[(230 * f.Stride(0)) + (310 * 4) + 2])
+            .Should().BeTrue();
+        corner.Should().BeGreaterThan(180);
+
+        var odd = () => timeline.SetVideoFormat(321, 240, new Rational(25, 1));
+        var still = () => timeline.SetVideoFormat(320, 240, Rational.Zero);
+        var surround = () => timeline.SetAudioFormat(48000, 6);
+        odd.Should().Throw<ArgumentOutOfRangeException>();
+        still.Should().Throw<ArgumentOutOfRangeException>();
+        surround.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [GStreamerTimelineFact]
     public void WhatCannotBeDoneIsRefusedAndAnExistingOutputIsLeftAlone()
     {
         using var media = new TestMedia();
