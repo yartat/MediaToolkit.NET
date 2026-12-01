@@ -1,0 +1,334 @@
+#region Copyright
+// Copyright (c) 2026 Yaroslav V Tatarenko.
+// Licensed under the MIT License. See LICENSE in the repository root for details.
+#endregion
+
+using System.Runtime.Versioning;
+using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Transcoding;
+using MediaToolkitNet.GStreamer.Native;
+using MediaToolkitNet.GStreamer.Transcoding;
+using MediaToolkitNet.Interop;
+
+namespace MediaToolkitNet.GStreamer;
+
+/// <summary>One clip on a <see cref="GStreamerTimeline"/>.</summary>
+[SupportedOSPlatform("linux")]
+public sealed unsafe class GStreamerClip
+{
+    private readonly GStreamerTimeline _timeline;
+    private readonly void* _layer;
+    private void* _clip;
+
+    internal GStreamerClip(GStreamerTimeline timeline, void* layer, void* clip)
+    {
+        _timeline = timeline;
+        _layer = layer;
+        _clip = clip;
+    }
+
+    /// <summary>Where on the timeline it begins.</summary>
+    public TimeSpan Start => Read(GstEditing.GetStart);
+
+    /// <summary>How long it lasts on the timeline.</summary>
+    public TimeSpan Duration => Read(GstEditing.GetDuration);
+
+    /// <summary>Where in its file it begins.</summary>
+    public TimeSpan InPoint => Read(GstEditing.GetInPoint);
+
+    /// <summary>Takes the clip off the timeline.</summary>
+    public void Remove()
+    {
+        _timeline.EnsureUsable();
+        if (_clip is not null)
+        {
+            GstEditing.LayerRemoveClip(_layer, _clip);
+            _clip = null;
+        }
+    }
+
+    private TimeSpan Read(delegate* unmanaged[Cdecl]<void*, ulong> property)
+    {
+        _timeline.EnsureUsable();
+        return _clip is not null
+            ? new TimeSpan((long)(property(_clip) / GstConstants.NanosecondsPerTick))
+            : throw new InvalidOperationException("The clip was removed.");
+    }
+}
+
+/// <summary>
+/// An edit of several files, with GStreamer Editing Services: clips placed on layers, overlapping ones cross-faded if
+/// asked, rendered into one file.
+/// </summary>
+/// <remarks>
+/// Editing Services belongs to a thread: use a timeline and its clips only from the thread that made it, so not across
+/// an <c>await</c>. Layer 0 lies over layer 1, which lies over layer 2.
+/// </remarks>
+[SupportedOSPlatform("linux")]
+public sealed unsafe class GStreamerTimeline : IDisposable
+{
+    private readonly int _thread = Environment.CurrentManagedThreadId;
+    private readonly List<nint> _layers = [];
+    private void* _timeline;
+    private bool _autoTransition;
+    private int _clips;
+
+    /// <summary>An empty timeline with a video and an audio track.</summary>
+    /// <exception cref="NotSupportedException">Editing Services is not installed.</exception>
+    public GStreamerTimeline()
+    {
+        Gst.EnsureLoaded();
+        GstEditing.Require();
+        _timeline = GstEditing.TimelineNewAudioVideo();
+        if (_timeline is null)
+        {
+            throw new MediaToolkitNetException(GstConstants.BackendName, "no timeline could be made.", 0);
+        }
+
+        // Floating, like any element: this reference keeps it while pipelines borrow it.
+        Gst.gst_object_ref_sink(_timeline);
+    }
+
+    /// <summary>True when GStreamer Editing Services is installed.</summary>
+    public static bool IsAvailable => GstEditing.IsAvailable;
+
+    /// <summary>Whether clips of a layer that overlap cross-fade into each other.</summary>
+    public bool AutoTransition
+    {
+        get => _autoTransition;
+        set
+        {
+            EnsureUsable();
+            _autoTransition = value;
+            foreach (var layer in _layers)
+            {
+                GstEditing.LayerSetAutoTransition((void*)layer, value ? 1 : 0);
+            }
+        }
+    }
+
+    /// <summary>Where the last clip ends.</summary>
+    public TimeSpan Duration
+    {
+        get
+        {
+            EnsureUsable();
+            GstEditing.TimelineCommit(_timeline);
+            return new TimeSpan((long)(GstEditing.TimelineGetDuration(_timeline) / GstConstants.NanosecondsPerTick));
+        }
+    }
+
+    /// <summary>Puts a file, or part of one, on the timeline.</summary>
+    /// <param name="uriOrPath">The file.</param>
+    /// <param name="start">Where on the timeline it begins.</param>
+    /// <param name="duration">How long it lasts there; the rest of the file when not given.</param>
+    /// <param name="inPoint">Where in the file it begins.</param>
+    /// <param name="layer">0 is on top.</param>
+    /// <exception cref="MediaToolkitNetException">
+    /// The file cannot be read, is shorter than asked, or the layer already has two clips there.
+    /// </exception>
+    public GStreamerClip AddClip(string uriOrPath, TimeSpan start, TimeSpan? duration = null, TimeSpan inPoint = default, int layer = 0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(uriOrPath);
+        ArgumentOutOfRangeException.ThrowIfLessThan(start, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfLessThan(inPoint, TimeSpan.Zero);
+        ArgumentOutOfRangeException.ThrowIfNegative(layer);
+        if (duration is { } asked)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(asked, TimeSpan.Zero, nameof(duration));
+        }
+
+        EnsureUsable();
+        while (_layers.Count <= layer)
+        {
+            var added = GstEditing.TimelineAppendLayer(_timeline);
+            GstEditing.LayerSetAutoTransition(added, _autoTransition ? 1 : 0);
+            _layers.Add((nint)added);
+        }
+
+        Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var uri = new Utf8Scoped(GStreamerProber.ToUri(uriOrPath), scratch);
+        var clip = GstEditing.UriClipNew(uri.Pointer);
+        if (clip is null)
+        {
+            throw Refused($"{uriOrPath} cannot be read as a clip.");
+        }
+
+        // A new clip lasts as long as its file. Editing Services does not hold a clip that is on no layer yet to that,
+        // so it is checked here; then the in point first, which bounds how long the clip may be.
+        var file = GstEditing.GetDuration(clip);
+        var fits = Nanoseconds(inPoint) < file
+            && (duration is not { } part || Nanoseconds(part) <= file - Nanoseconds(inPoint))
+            && (inPoint == TimeSpan.Zero || GstEditing.SetInPoint(clip, Nanoseconds(inPoint)) != 0)
+            && GstEditing.SetStart(clip, Nanoseconds(start)) != 0
+            && (duration is not { } length || GstEditing.SetDuration(clip, Nanoseconds(length)) != 0);
+
+        // Without a duration of its own the clip would run past the end of its file when it starts inside it.
+        if (fits && duration is null && inPoint > TimeSpan.Zero)
+        {
+            fits = GstEditing.SetDuration(clip, file - Nanoseconds(inPoint)) != 0;
+        }
+
+        if (!fits)
+        {
+            Gst.gst_object_ref_sink(clip);
+            Gst.gst_object_unref(clip);
+            throw Refused($"{uriOrPath} is shorter than the part asked of it.");
+        }
+
+        if (GstEditing.LayerAddClip((void*)_layers[layer], clip) == 0)
+        {
+            throw Refused($"layer {layer} did not take {uriOrPath}: it cannot hold three clips at one time.");
+        }
+
+        _clips++;
+        return new GStreamerClip(this, (void*)_layers[layer], clip);
+    }
+
+    /// <summary>Renders the timeline into a file, and returns when it is written.</summary>
+    /// <param name="outputPath">
+    /// The file. It is written beside the target and renamed over it at the end, so a render that fails or is cancelled
+    /// leaves what was there.
+    /// </param>
+    /// <param name="profile">
+    /// What to encode into, in the form <c>gst-launch</c> gives <c>encodebin</c>:
+    /// <c>video/webm:video/x-vp8:audio/x-vorbis</c> or <c>video/quicktime,variant=iso:video/x-h264:audio/mpeg,mpegversion=4</c>.
+    /// </param>
+    /// <param name="progress">Told how far into the timeline the render is.</param>
+    /// <param name="cancellation">Cancels the render.</param>
+    /// <exception cref="MediaToolkitNetException">There is nothing to render, the profile is not usable, or the render fails.</exception>
+    public void Render(string outputPath, string profile, IProgress<TimeSpan>? progress = null, CancellationToken cancellation = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(profile);
+        EnsureUsable();
+        if (_clips == 0 || Duration == TimeSpan.Zero)
+        {
+            throw Refused("the timeline has nothing to render.");
+        }
+
+        cancellation.ThrowIfCancellationRequested();
+        using var partial = PartialOutput.Begin(outputPath);
+        using (var pipeline = GStreamerPipeline.Create())
+        {
+            var timeline = pipeline.Borrow(_timeline);
+            try
+            {
+                var encoder = pipeline.Add("encodebin2", "encoder");
+                encoder.Set("profile", profile);
+                var file = pipeline.Add("filesink", "file");
+                file.SetValue("location", partial.Path);
+                encoder.Link(file);
+
+                foreach (var (pad, kind) in TrackPads())
+                {
+                    try
+                    {
+                        if (kind.StartsWith("video", StringComparison.Ordinal))
+                        {
+                            // The timeline's frames change format and colorimetry where clips are mixed. An encoder
+                            // reconfigured on the way writes two frames at one time, which breaks seeking. BT.601 because
+                            // VP8 is always read as that.
+                            var convert = pipeline.Add("videoconvert", "convert");
+                            var format = pipeline.Add("capsfilter", "format");
+                            format.Set("caps", "video/x-raw,format=I420,colorimetry=bt601,chroma-site=mpeg2");
+                            timeline.Link(convert, pad);
+                            convert.Link(format);
+                            format.Link(encoder, "src", kind);
+                        }
+                        else
+                        {
+                            timeline.Link(encoder, pad, kind);
+                        }
+                    }
+                    catch (MediaToolkitNetException ex)
+                    {
+                        throw Refused($"the profile {profile} does not take the timeline: {ex.Message}");
+                    }
+                }
+
+                Run(pipeline, progress, cancellation);
+                pipeline.Stop();
+            }
+            finally
+            {
+                // The timeline outlives the pipeline, so it is taken out before the pipeline lets its children go.
+                try
+                {
+                    pipeline.Stop();
+                }
+                catch (MediaToolkitNetException)
+                {
+                    // A pipeline that already failed is being thrown away.
+                }
+
+                pipeline.Remove(timeline);
+            }
+        }
+
+        partial.Commit();
+    }
+
+    /// <inheritdoc />
+    public void Dispose()
+    {
+        if (_timeline is not null)
+        {
+            EnsureUsable();
+            Gst.gst_object_unref(_timeline);
+            _timeline = null;
+        }
+    }
+
+    internal void EnsureUsable()
+    {
+        if (Environment.CurrentManagedThreadId != _thread)
+        {
+            throw new InvalidOperationException("A timeline belongs to the thread that made it.");
+        }
+
+        ObjectDisposedException.ThrowIf(_timeline is null, this);
+    }
+
+    // The output pad of each track, and the kind of encoder input it needs. Their names count up across every timeline
+    // of the process, so they are asked for rather than assumed.
+    private List<(string Pad, string EncoderPad)> TrackPads()
+    {
+        var pads = new List<(string, string)>();
+        var tracks = GstEditing.TimelineGetTracks(_timeline);
+        for (var node = tracks; node is not null; node = GstLayout.NextListNode(node))
+        {
+            var track = GstLayout.DataOfListNode(node);
+            var pad = GstEditing.TimelineGetPadForTrack(_timeline, track);
+            var caps = GstEditing.TrackGetCaps(track);
+            if (pad is not null && caps is not null)
+            {
+                var video = GStreamerCaps.From(caps).Structures[0].Name.StartsWith("video", StringComparison.Ordinal);
+                pads.Add((Gst.TakeString(Gst.gst_object_get_name(pad)), video ? "video_%u" : "audio_%u"));
+            }
+
+            Gst.gst_object_unref(track);
+        }
+
+        if (tracks is not null)
+        {
+            Gst.g_list_free(tracks);
+        }
+
+        return pads;
+    }
+
+    private static void Run(GStreamerPipeline pipeline, IProgress<TimeSpan>? progress, CancellationToken cancellation)
+    {
+        pipeline.Play();
+        while (!pipeline.WaitForCompletion(TimeSpan.FromMilliseconds(100)))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            progress?.Report(pipeline.Position);
+        }
+    }
+
+    private static ulong Nanoseconds(TimeSpan time) => (ulong)(time.Ticks * GstConstants.NanosecondsPerTick);
+
+    private static MediaToolkitNetException Refused(string message) => new(GstConstants.BackendName, message, 0);
+}

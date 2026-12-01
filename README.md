@@ -620,6 +620,24 @@ the application had. The handler is process-wide, so with several captures open 
 just appeared can be blank. `gst-screen` in the
 sample tries it.
 
+`GStreamerTimeline` **edits files** with GStreamer Editing Services (`libges-1.0-0` on Debian; `IsAvailable` says whether
+it is there): clips, or parts of them, placed on layers and rendered into one file. Layer 0 lies over layer 1; with
+`AutoTransition`, clips of one layer that overlap cross-fade. Where `libges` is installed, it is initialised together
+with GStreamer, timeline or not (a few milliseconds): initialised later, while another thread loads a plugin, it
+deadlocks. An application that also calls GStreamer by itself should let the library initialise first.
+
+```csharp
+using var timeline = new GStreamerTimeline { AutoTransition = true };
+timeline.AddClip("intro.mp4", TimeSpan.Zero, duration: TimeSpan.FromSeconds(5));
+var main = timeline.AddClip("talk.mp4", TimeSpan.FromSeconds(4), inPoint: TimeSpan.FromSeconds(30));  // 1 s cross-fade
+timeline.AddClip("backdrop.mp4", TimeSpan.Zero, layer: 1);                  // shows where layer 0 has nothing
+timeline.Render("edit.webm", "video/webm:video/x-vp8:audio/x-vorbis", progress, cancellation);
+```
+
+The profile is `encodebin`'s: `container:video:audio`, as caps. `Render` returns when the file is written, and writes
+beside the target, so a failed or cancelled render leaves what was there. The picture is 1280x720 at 30 frames a second
+in BT.601 colours, and the sound 44.1 kHz stereo, whatever the sources are. A timeline belongs to the thread that made it: do not use it across an `await`.
+
 ## Windows features
 
 `MediaToolkitNet.Windows` has Windows-only classes next to the shared capture and recording ones.

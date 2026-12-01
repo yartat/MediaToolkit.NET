@@ -267,6 +267,14 @@ public sealed unsafe class GStreamerPipeline : IDisposable
         Gst.gst_element_set_state(element.Handle, (int)GstState.Null);
     }
 
+    // Puts an element somebody else owns into the pipeline, with a reference of the pipeline's wrapper's own.
+    internal GStreamerElement Borrow(void* element)
+    {
+        EnsureAlive();
+        Gst.gst_object_ref(element);
+        return Take(element, "borrowed");
+    }
+
     // Puts a sunk element into the pipeline; the reference goes to the wrapper, or is dropped on refusal.
     private GStreamerElement Take(void* element, string label)
     {

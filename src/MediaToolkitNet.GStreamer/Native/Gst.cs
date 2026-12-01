@@ -973,6 +973,7 @@ public static unsafe class Gst
 
         VersionString = TakeString(gst_version_string());
         GstLayout.Validate();
+        GstEditing.InitialiseWithGStreamer();
     }
 
     private static void Bind()

@@ -26,7 +26,7 @@ single backend instead when you do not want the rest:
 | `MediaToolkitNet.Mpv` | libmpv client API: playback, filter chains, probing, and its encoding mode as a transcoder |
 | `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow (devices, graph, Sample Grabber) |
 | `MediaToolkitNet.Linux` | V4L2, ALSA, PulseAudio |
-| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, probing, transcoding, recording, playback, screen capture, mixer, compositor |
+| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, probing, transcoding, recording, playback, screen capture, mixer, compositor, timeline editing |
 | `MediaToolkitNet.MacOS` | AVFoundation, CoreAudio |
 
 ## Quick start

@@ -4,11 +4,14 @@
 #endregion
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
 using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Abstractions.Recording;
 using MediaToolkitNet.FFmpeg;
+using MediaToolkitNet.GStreamer;
 using MediaToolkitNet.Interop;
 using MediaToolkitNet.Windows;
 
@@ -47,6 +50,12 @@ switch (scenario)
         break;
     case "wasapi-prefill":
         WasapiPrefill();
+        break;
+    case "gstreamer-initialises-ges" when OperatingSystem.IsLinux():
+        GStreamerInitialisesEditingServices();
+        break;
+    case "gstreamer-timeline-while-plugins-load" when OperatingSystem.IsLinux():
+        GStreamerTimelineWhilePluginsLoad();
         break;
     default:
         Console.Error.WriteLine($"unknown scenario {scenario}");
@@ -303,5 +312,72 @@ static void ReconfigureBitrate(string path)
     catch (MediaToolkitNet.Abstractions.MediaToolkitNetException)
     {
         Console.WriteLine("RESULT result=refused");
+    }
+}
+
+// Asks GObject, not the library, whether Editing Services registered its types.
+[SupportedOSPlatform("linux")]
+static unsafe void GStreamerInitialisesEditingServices()
+{
+    _ = GStreamerBackend.Instance.IsAvailable;
+    var gobject = NativeLibrary.Load("libgobject-2.0.so.0");
+    var fromName = (delegate* unmanaged[Cdecl]<byte*, nuint>)NativeLibrary.GetExport(gobject, "g_type_from_name");
+    fixed (byte* name = "GESTimeline"u8)
+    {
+        Console.WriteLine($"RESULT registered={fromName(name) != 0}");
+    }
+}
+
+static void LoadPlugin(string element)
+{
+    try
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            using var pipeline = GStreamerPipeline.Parse(element + " name=x");
+        }
+    }
+    catch (MediaToolkitNetException)
+    {
+        // A plugin this system does not have takes no part.
+    }
+}
+
+static void MakeTimeline()
+{
+    if (OperatingSystem.IsLinux())
+    {
+        using var timeline = new GStreamerTimeline();
+    }
+}
+
+// ges_init holds GLib's type lock while it loads plugins, and loading a plugin takes that lock: run both at once.
+[SupportedOSPlatform("linux")]
+static void GStreamerTimelineWhilePluginsLoad()
+{
+    _ = GStreamerBackend.Instance.IsAvailable;
+    string[] elements =
+    [
+        "playsink", "appsrc", "mp4mux", "webmmux", "matroskademux", "vp8enc", "opusenc", "rtph264pay", "splitmuxsink",
+        "compositor", "audiomixer", "encodebin2", "deinterlace", "videobox", "level", "equalizer-3bands", "x264enc",
+    ];
+    var threads = elements.Select(element => new Thread(() => LoadPlugin(element)))
+        .Prepend(new Thread(MakeTimeline))
+        .ToList();
+
+    foreach (var thread in threads)
+    {
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    var clock = Stopwatch.StartNew();
+    var finished = threads.All(t => t.Join(TimeSpan.FromSeconds(Math.Max(0, 30 - clock.Elapsed.TotalSeconds))));
+    Console.WriteLine($"RESULT hung={!finished}");
+    if (!finished)
+    {
+        // Exiting normally would wait on the same native locks.
+        Console.Out.Flush();
+        Process.GetCurrentProcess().Kill();
     }
 }
