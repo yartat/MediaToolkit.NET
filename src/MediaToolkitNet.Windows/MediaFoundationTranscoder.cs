@@ -191,6 +191,10 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                         {
                             CheckEncoder(named, video.Codec, Error);
                         }
+                        else if (video is not null)
+                        {
+                            CheckAnyEncoder(video.Codec, Error);
+                        }
                     }
 
                     break;
@@ -372,6 +376,18 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         if (_direct3D)
         {
             error("an encoder cannot be chosen by name together with direct3D");
+        }
+    }
+
+    // Windows ships no HEVC encoder of its own, and the sink writer would only say so half way through setting up.
+    private void CheckAnyEncoder(MediaCodec codec, Action<string> error)
+    {
+        var encoders = MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, codec);
+        if (!encoders.Any(e => _hardware || !e.IsHardware))
+        {
+            error(encoders.Count == 0
+                ? $"there is no {codec} encoder on this machine"
+                : $"there is no {codec} encoder in software, and this transcoder was made without hardware encoders");
         }
     }
 

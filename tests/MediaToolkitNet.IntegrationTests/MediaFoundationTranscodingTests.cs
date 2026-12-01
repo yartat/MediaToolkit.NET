@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Reflection;
 using System.Runtime.Versioning;
 using FluentAssertions;
 using FluentAssertions.Execution;
@@ -14,6 +15,7 @@ using MediaToolkitNet.FFmpeg;
 using MediaToolkitNet.Windows;
 using MediaToolkitNet.Windows.Native;
 using Xunit;
+using Xunit.Sdk;
 
 namespace MediaToolkitNet.IntegrationTests;
 
@@ -100,10 +102,42 @@ public class MediaFoundationTranscodingTests
         act.Should().Throw<MediaToolkitNetException>();
     }
 
+    // Machines differ: many have no HEVC encoder. The refusal is expected exactly where Windows lists none that may be used.
+    [MediaFoundationTheory]
+    [InlineData(MediaCodec.H264, true)]
+    [InlineData(MediaCodec.H264, false)]
+    [InlineData(MediaCodec.Hevc, true)]
+    [InlineData(MediaCodec.Hevc, false)]
+    public void AuditACodecWithoutAnEncoderIsRefusedBeforeAnythingIsWritten(MediaCodec codec, bool hardware)
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("out.mp4");
+        var request = new TranscodeRequest(output)
+        {
+            Inputs = [MakeSource(media)],
+            Streams = [OutputStream.Video(StreamSource.First(MediaStreamKind.Video), new VideoOutputSettings(codec))],
+        };
+        var usable = MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, codec).Any(e => hardware || !e.IsHardware);
+
+        var errors = new MediaFoundationTranscoder(hardware).Validate(request)
+            .Where(i => i.Severity == TranscodeIssueSeverity.Error)
+            .Select(i => i.Message);
+
+        if (usable)
+        {
+            errors.Should().BeEmpty();
+        }
+        else
+        {
+            errors.Should().ContainSingle().Which.Should().Contain($"no {codec} encoder");
+            File.Exists(output).Should().BeFalse();
+        }
+    }
+
     [MediaFoundationTheory]
     [InlineData(MediaCodec.H264, "h264", true)]
     [InlineData(MediaCodec.H264, "h264", false)]
-    [InlineData(MediaCodec.Hevc, "hevc", true)]
+    [HevcData(MediaCodec.Hevc, "hevc", true)]
     public async Task EverySettingOfARequestReachesTheFile(MediaCodec codec, string expected, bool hardware)
     {
         using var media = new TestMedia();
@@ -401,6 +435,26 @@ public class MediaFoundationTranscodingTests
     {
         public void Report(TranscodeProgress value) => handler(value);
     }
+}
+
+/// <summary>A row of a theory that needs an HEVC encoder, which Windows does not ship; skipped where it lists none.</summary>
+public sealed class HevcDataAttribute : DataAttribute
+{
+    private readonly object[] _row;
+
+    /// <summary>Initializes a new instance of the <see cref="HevcDataAttribute"/> class.</summary>
+    public HevcDataAttribute(params object[] row)
+    {
+        _row = row;
+        if (OperatingSystem.IsWindows() && MfApi.TryStartup()
+            && MediaFoundationCodecs.List(MediaFoundationCodecKind.VideoEncoder, MediaCodec.Hevc).Count == 0)
+        {
+            Skip = "this machine has no HEVC encoder.";
+        }
+    }
+
+    /// <inheritdoc />
+    public override IEnumerable<object[]> GetData(MethodInfo testMethod) => [_row];
 }
 
 /// <summary>A theory with the same conditions as <see cref="MediaFoundationFactAttribute"/>.</summary>

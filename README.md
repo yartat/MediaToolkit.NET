@@ -845,6 +845,7 @@ It does less than the FFmpeg backend and refuses the rest with a reason: one vid
 stream, from one input into `.mp4`, `.m4v` or `.m4a`; no stream copy, filters, quality-based rate control, encoder options, tags or
 chapters (the chapters and tags of the input are not carried over, which the validation warns about). The AAC encoder takes 44.1
 or 48 kHz, one or two channels and 96, 128, 160 or 192 kb/s; another bit rate is rounded to the nearest and reported.
+Which video encoders there are depends on the machine, and many have none for HEVC: such a request is refused too.
 The prober reads streams, codecs, sizes and duration; Media Foundation gives it no tags or chapters. The registry tries it
 after FFmpeg, GStreamer and mpv. `transcode in.mp4 out.mp4 --backend windows --vcodec Hevc --size 1280x720` tries it.
 
