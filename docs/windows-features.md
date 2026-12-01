@@ -79,13 +79,13 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 
 ## Other
 
-| Windows feature | Status |
-|---|---|
-| Images and thumbnails (WIC, Shell) | partial |
-| File tags and metadata (Property System) | yes |
-| System media transport controls (SMTC) | no |
-| Casting to devices (Miracast) | no |
-| Editing (`Windows.Media.Editing`) | no |
+| Windows feature | Status | What there is, what is missing |
+|---|---|---|
+| Images and thumbnails (WIC, Shell) | yes | `ImageFiles` reads and writes JPEG, PNG, TIFF and BMP (`ShellThumbnails` for thumbnails); first picture only, 8 bits, no metadata written |
+| File tags and metadata (Property System) | yes | `ShellProperties` |
+| System media transport controls (SMTC) | no |  |
+| Casting to devices (Miracast) | no |  |
+| Editing (`Windows.Media.Editing`) | no |  |
 
 Speech synthesis, speech recognition and OCR are left out: they are not media input or output.
 

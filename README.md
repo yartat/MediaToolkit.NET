@@ -705,6 +705,17 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Picture files** are read and written by the Windows Imaging Component:
+
+```csharp
+ImageFiles.Read("photo.jpg", (in VideoFrame picture) => ImageFiles.Write("small.jpg", in picture, quality: 85), width: 640);
+```
+
+`Read` hands over BGRA with straight alpha, 8 bits a channel, turned as the file's EXIF orientation says, and scaled when a
+width, a height or both are given. It reads whatever Windows has a codec for, the first picture of a file with several, and
+applies no colour profile. `Write` takes BGRA, RGBA, BGR or RGB and chooses JPEG, PNG, TIFF or BMP by the extension; JPEG and
+BMP hold no alpha, and no metadata is written. `image` in the sample converts a file.
+
 **Thumbnails and tags** come from the Windows shell, so whatever Explorer can show or edit works:
 
 ```csharp

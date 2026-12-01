@@ -89,6 +89,7 @@ static int Run(string[] args)
             "desktop" => DesktopCommand.Run(args),
             "tags" => ShellCommand.Tags(args),
             "thumbnail" => ShellCommand.Thumbnail(args),
+            "image" => ShellCommand.Image(args),
             "window" => DesktopCommand.RunWindow(args),
             "proc-audio" => ProcessAudioCommand.Run(args),
             "encoders" => ListEncoders(args.Length > 1 ? Enum.Parse<MediaCodec>(args[1], ignoreCase: true) : MediaCodec.Default),

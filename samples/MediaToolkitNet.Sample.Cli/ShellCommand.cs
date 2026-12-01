@@ -6,7 +6,7 @@
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Windows;
 
-/// <summary>The <c>tags</c> and <c>thumbnail</c> commands: what the Windows shell knows about a file (Windows).</summary>
+/// <summary>The <c>tags</c>, <c>thumbnail</c> and <c>image</c> commands: files as Windows sees them (Windows).</summary>
 internal static class ShellCommand
 {
     public const string Usage = """
@@ -14,6 +14,9 @@ internal static class ShellCommand
                                        and an empty value removes the property (Windows only)
           thumbnail <file> [size] [file.bmp] [--icon]
                                        get the thumbnail Explorer shows, or the icon with --icon when there is none (Windows only)
+          image <in> <out> [width] [height] [--quality n]
+                                       convert a picture with the Windows Imaging Component; 0 or nothing keeps the
+                                       proportion, --quality is for JPEG, 1 to 100 (Windows only)
 
         """;
 
@@ -48,6 +51,42 @@ internal static class ShellCommand
             Console.WriteLine($"  {name} = {(value is string[] several ? string.Join("; ", several) : value)}");
         }
 
+        return 0;
+    }
+
+    public static int Image(string[] args)
+    {
+        int? quality = null;
+        var rest = args.ToList();
+        var at = rest.IndexOf("--quality");
+        if (at >= 0 && at + 1 < rest.Count && int.TryParse(rest[at + 1], out var percent))
+        {
+            quality = percent;
+            rest.RemoveRange(at, 2);
+        }
+
+        var width = 0;
+        var height = 0;
+        if (!OperatingSystem.IsWindows() || rest.Count is < 3 or > 5 ||
+            (rest.Count > 3 && !int.TryParse(rest[3], out width)) || (rest.Count > 4 && !int.TryParse(rest[4], out height)))
+        {
+            Console.Error.WriteLine("image <in> <out> [width] [height] [--quality n] (Windows only)");
+            return 2;
+        }
+
+        ImageFiles.Read(
+            rest[1],
+            (in VideoFrame frame) =>
+            {
+                // Checked again because the analyzer does not carry the check above into a lambda.
+                if (OperatingSystem.IsWindows())
+                {
+                    ImageFiles.Write(rest[2], in frame, quality);
+                    Console.WriteLine($"{frame.Format.Width}x{frame.Format.Height} -> {rest[2]}, {new FileInfo(rest[2]).Length} bytes");
+                }
+            },
+            width,
+            height);
         return 0;
     }
 
