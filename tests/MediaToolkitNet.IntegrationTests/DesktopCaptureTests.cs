@@ -266,9 +266,10 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         }
 
         var cursor = TestCursor.Monochrome(and, xor);
-        var (type, colours) = DrawnOverTheWindow(cursor, [4, 12, 20, 28]);
+        var (type, _, colours) = DrawnOverTheWindow(cursor, [4, 12, 20, 28]);
 
-        type.Should().Be(1, "Windows hands a two-mask cursor over as a monochrome shape");
+        // Some machines hand a two-mask cursor over as a masked colour shape that says the same.
+        type.Should().BeOneOf([1, 4], "a two-mask cursor is a monochrome or a masked colour shape");
         Near(colours[0], Color.FromArgb(0, 0, 0));
         Near(colours[1], Color.FromArgb(255, 255, 255));
         Near(colours[2], Color.FromArgb(TestWindow.Red, 100, 30));
@@ -293,11 +294,17 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         }
 
         var cursor = TestCursor.Colour(mask, colour);
-        var (type, colours) = DrawnOverTheWindow(cursor, [8, 24]);
+        var (type, shape, colours) = DrawnOverTheWindow(cursor, [8, 24]);
 
         type.Should().Be(4, "a colour cursor without alpha is a masked colour shape");
-        Near(colours[0], Color.FromArgb(50, 200, 10));
-        Near(colours[1], Color.FromArgb(255 - TestWindow.Red, 155, 225));
+
+        // Which colour reaches the left half is up to Windows (some machines hand over black), so the picture is checked
+        // against the shape that was handed over.
+        var left = ((10 * 32) + 8) * 4;
+        var right = ((10 * 32) + 24) * 4;
+        (shape[left + 3], shape[right + 3]).Should().Be(((byte)0, (byte)255), "the left half replaces and the right one inverts");
+        Near(colours[0], Color.FromArgb(shape[left + 2], shape[left + 1], shape[left]));
+        Near(colours[1], Color.FromArgb(shape[right + 2] ^ TestWindow.Red, shape[right + 1] ^ 100, shape[right] ^ 30));
     }
 
     [DesktopFact]
@@ -351,7 +358,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
     }
 
     // Puts the pointer with a shape of the test's own over the test window and reads the picture at columns of its tenth row.
-    private static (int Type, Color[] Colours) DrawnOverTheWindow(nint cursor, int[] columns)
+    private static (int Type, byte[] Shape, Color[] Colours) DrawnOverTheWindow(nint cursor, int[] columns)
     {
         var output = DesktopCapture.GetOutputs()[0];
         var at = new Point(260, 240);
@@ -377,7 +384,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
             }
 
             capture.PointerPosition.Should().Be(at, "the hot spot of the test cursor is its corner");
-            return (capture.PointerShapeType, colours);
+            return (capture.PointerShapeType, capture.PointerShape, colours);
         }
         finally
         {

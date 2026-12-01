@@ -173,6 +173,8 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     // DXGI_OUTDUPL_POINTER_SHAPE_TYPE of the shape last seen; for tests, which have to know what Windows made of a cursor.
     internal int PointerShapeType => _shapeType;
 
+    internal byte[] PointerShape => _shape;
+
     /// <inheritdoc />
     public event EventHandler<MediaToolkitNetException>? Failed;
 
