@@ -171,6 +171,30 @@ public unsafe class GStreamerProcessingTests
     }
 
     [GStreamerOnlyFact]
+    public void AClearedAnimationLeavesThePropertyAsItWas()
+    {
+        using var pipeline = GStreamerPipeline.Parse(
+            "audiotestsrc num-buffers=10 samplesperbuffer=800 wave=square ! audio/x-raw,format=S16LE,rate=8000,channels=1 ! " +
+            "volume name=fader volume=0.5 ! appsink name=sink sync=false");
+        var fader = pipeline.FindElement("fader")!;
+        fader.ClearAnimation("volume").Should().BeFalse("nothing animates it yet");
+        fader.Animate("volume", [(TimeSpan.Zero, 1.0), (TimeSpan.FromSeconds(1), 0.0)]);
+        fader.ClearAnimation("volume").Should().BeTrue();
+        fader.ClearAnimation("volume").Should().BeFalse("it is already gone");
+        var sink = pipeline.GetSink("sink");
+        pipeline.Play();
+
+        var peaks = new List<int>();
+        while (sink.TryPullAudio(TimeSpan.FromSeconds(3), (in AudioFrame f) =>
+                   peaks.Add(Math.Abs((int)MemoryMarshal.Cast<byte, short>(f.Interleaved)[0]))))
+        {
+        }
+
+        // The source is at 0.8 of full scale, and the fader at the 0.5 it was set to.
+        peaks.Should().HaveCount(10).And.OnlyContain(p => Math.Abs(p - 13107) < 300);
+    }
+
+    [GStreamerOnlyFact]
     public void AnAnimatedPadPropertyFadesALayer()
     {
         using var pipeline = GStreamerPipeline.Parse(
