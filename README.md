@@ -636,6 +636,17 @@ timeline.AddClip("backdrop.mp4", TimeSpan.Zero, layer: 1);                  // s
 timeline.Render("edit.webm", "video/webm:video/x-vp8:audio/x-vorbis", progress, cancellation);
 ```
 
+`Preview` plays the edit without writing it, as a `GStreamerPipeline` with play, pause, seek and position; it takes the
+sinks as `gst-launch` writes them, a window and the sound server unless given. Dispose it before rendering.
+
+```csharp
+using (var preview = timeline.Preview())
+{
+    preview.Play();
+    preview.WaitForCompletion(TimeSpan.FromMinutes(5));
+}
+```
+
 The profile is `encodebin`'s: `container:video:audio`, as caps. `Render` returns when the file is written, and writes
 beside the target, so a failed or cancelled render leaves what was there. The picture is 1280x720 at 30 frames a second
 in BT.601 colours, and the sound 44.1 kHz stereo, whatever the sources are, unless `SetVideoFormat(width, height,

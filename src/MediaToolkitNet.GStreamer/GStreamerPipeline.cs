@@ -52,6 +52,7 @@ public readonly record struct GStreamerBuffering(bool IsBuffering, int Percent);
 public sealed unsafe class GStreamerPipeline : IDisposable
 {
     private readonly List<IDisposable> _tracked = [];
+    private readonly List<DisposingSubscription> _disposing = [];
     private void* _pipeline;
     private bool _disposed;
 
@@ -265,6 +266,20 @@ public sealed unsafe class GStreamerPipeline : IDisposable
         }
 
         Gst.gst_element_set_state(element.Handle, (int)GstState.Null);
+    }
+
+    // For whoever lent the pipeline something it must take back: called when the pipeline is disposed, while it can still
+    // be asked to do things, unless the subscription was disposed first. A callback that throws leaves the pipeline whole.
+    internal IDisposable SubscribeDisposing(Action onDisposing)
+    {
+        EnsureAlive();
+        var subscription = new DisposingSubscription(this, onDisposing);
+        lock (_disposing)
+        {
+            _disposing.Add(subscription);
+        }
+
+        return subscription;
     }
 
     // Puts an element somebody else owns into the pipeline, with a reference of the pipeline's wrapper's own.
@@ -754,6 +769,17 @@ public sealed unsafe class GStreamerPipeline : IDisposable
             return;
         }
 
+        DisposingSubscription[] subscribers;
+        lock (_disposing)
+        {
+            subscribers = [.. _disposing];
+        }
+
+        foreach (var subscriber in subscribers)
+        {
+            subscriber.Notify();
+        }
+
         _disposed = true;
 
         IDisposable[] owned;
@@ -804,4 +830,17 @@ public sealed unsafe class GStreamerPipeline : IDisposable
     }
 
     private void EnsureAlive() => ObjectDisposedException.ThrowIf(_disposed, this);
+
+    private sealed class DisposingSubscription(GStreamerPipeline pipeline, Action onDisposing) : IDisposable
+    {
+        public void Notify() => onDisposing();
+
+        public void Dispose()
+        {
+            lock (pipeline._disposing)
+            {
+                pipeline._disposing.Remove(this);
+            }
+        }
+    }
 }

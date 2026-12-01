@@ -259,6 +259,69 @@ public class GStreamerTimelineTests
     }
 
     [GStreamerTimelineFact]
+    public void APreviewPlaysTheEditAndSeeksWithoutRenderingIt()
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("after.webm");
+        var timeline = new GStreamerTimeline();
+        timeline.SetVideoFormat(320, 240, new Rational(20, 1));
+        timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        timeline.AddClip(Clip(media, "blue"), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+        const string frames = "videoconvert ! video/x-raw,format=BGRA ! appsink name=picture sync=false";
+
+        using (var preview = timeline.Preview(frames, "fakesink"))
+        {
+            var picture = preview.GetSink("picture");
+            preview.Play();
+            var played = Pull(picture);
+            played.Should().HaveCount(40, "two seconds at 20 frames a second");
+            ShouldBeRed(played[0].Colour);
+            ShouldBeBlue(played[^1].Colour);
+            preview.Duration.Should().BeCloseTo(TimeSpan.FromSeconds(2), TimeSpan.FromMilliseconds(100));
+
+            preview.Pause();
+            preview.Seek(TimeSpan.FromSeconds(1.5)).Should().BeTrue();
+            preview.Play();
+            var rest = Pull(picture);
+            rest.Should().NotBeEmpty();
+            rest[0].Time.Should().BeCloseTo(TimeSpan.FromSeconds(1.5), TimeSpan.FromMilliseconds(100));
+            rest.Should().HaveCountLessThanOrEqualTo(11);
+            ShouldBeBlue(rest[0].Colour);
+
+            var render = () => timeline.Render(output, WebM);
+            var second = () => timeline.Preview("fakesink", "fakesink");
+            render.Should().Throw<InvalidOperationException>();
+            second.Should().Throw<InvalidOperationException>();
+        }
+
+        timeline.Render(output, WebM);
+        ShouldBeBlue(ColourAt(output, 1.5));
+        var unknown = () => timeline.Preview("nosuchsink", "fakesink");
+        unknown.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("nosuchsink");
+
+        // A preview left open goes with its timeline.
+        var left = timeline.Preview("fakesink", "fakesink");
+        left.Play();
+        timeline.Dispose();
+        left.Dispose();
+
+        static List<(TimeSpan Time, (int Red, int Blue) Colour)> Pull(GStreamerSink sink)
+        {
+            var frames = new List<(TimeSpan, (int, int))>();
+            while (sink.TryPullVideo(TimeSpan.FromSeconds(5), (in VideoFrame f) =>
+                   {
+                       var row = f.GetPlane(0);
+                       var middle = (f.Format.Height / 2 * f.Stride(0)) + (f.Format.Width / 2 * 4);
+                       frames.Add((f.Timestamp, (row[middle + 2], row[middle])));
+                   }))
+            {
+            }
+
+            return frames;
+        }
+    }
+
+    [GStreamerTimelineFact]
     public void WhatCannotBeDoneIsRefusedAndAnExistingOutputIsLeftAlone()
     {
         using var media = new TestMedia();

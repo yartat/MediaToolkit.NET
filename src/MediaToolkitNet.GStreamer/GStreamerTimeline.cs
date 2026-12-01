@@ -102,6 +102,7 @@ public sealed unsafe class GStreamerTimeline : IDisposable
     private void* _timeline;
     private bool _autoTransition;
     private int _clips;
+    private GStreamerPipeline? _preview;
 
     /// <summary>An empty timeline with a video and an audio track.</summary>
     /// <exception cref="NotSupportedException">Editing Services is not installed.</exception>
@@ -276,6 +277,80 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         return new GStreamerClip(this, target, clip);
     }
 
+    /// <summary>
+    /// A pipeline that plays the edit without writing it: <see cref="GStreamerPipeline.Play"/>,
+    /// <see cref="GStreamerPipeline.Pause"/>, <see cref="GStreamerPipeline.Seek(TimeSpan)"/> and the position. Dispose it
+    /// from the timeline's thread; until then the timeline cannot be rendered or previewed again.
+    /// </summary>
+    /// <param name="videoSink">Where the pictures go, as <c>gst-launch</c> writes it; a window unless given.</param>
+    /// <param name="audioSink">Where the sound goes.</param>
+    /// <exception cref="MediaToolkitNetException">There is nothing to play, or a sink is not usable.</exception>
+    public GStreamerPipeline Preview(string videoSink = "autovideosink", string audioSink = "autoaudiosink")
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(videoSink);
+        ArgumentException.ThrowIfNullOrWhiteSpace(audioSink);
+        EnsureNotPreviewing();
+        if (_clips == 0 || Duration == TimeSpan.Zero)
+        {
+            throw Refused("the timeline has nothing to play.");
+        }
+
+        var pipeline = GStreamerPipeline.Create();
+        var timeline = pipeline.Borrow(_timeline);
+
+        // The timeline outlives the pipeline, so it is taken out before the pipeline lets its children go.
+        IDisposable? subscription = null;
+        void Release()
+        {
+            EnsureUsable();
+            try
+            {
+                pipeline.Stop();
+            }
+            catch (MediaToolkitNetException)
+            {
+                // A pipeline that already failed is being thrown away.
+            }
+
+            pipeline.Remove(timeline);
+            subscription?.Dispose();
+            _preview = null;
+        }
+
+        subscription = pipeline.SubscribeDisposing(Release);
+        _preview = pipeline;
+        try
+        {
+            foreach (var (pad, kind) in TrackPads())
+            {
+                var video = kind.StartsWith("video", StringComparison.Ordinal);
+                var media = video ? "video" : "audio";
+                var queue = pipeline.Add("queue", media + "-queue");
+                var convert = pipeline.Add(video ? "videoconvert" : "audioconvert", media + "-convert");
+                var sink = pipeline.AddBin(video ? videoSink : audioSink);
+                timeline.Link(queue, pad);
+                queue.Link(convert);
+                if (video)
+                {
+                    convert.Link(sink);
+                }
+                else
+                {
+                    var resample = pipeline.Add("audioresample", "audio-resample");
+                    convert.Link(resample);
+                    resample.Link(sink);
+                }
+            }
+        }
+        catch (MediaToolkitNetException ex)
+        {
+            pipeline.Dispose();
+            throw Refused($"the preview cannot be put together: {ex.Message}");
+        }
+
+        return pipeline;
+    }
+
     /// <summary>Renders the timeline into a file, and returns when it is written.</summary>
     /// <param name="outputPath">
     /// The file. It is written beside the target and renamed over it at the end, so a render that fails or is cancelled
@@ -292,7 +367,7 @@ public sealed unsafe class GStreamerTimeline : IDisposable
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
-        EnsureUsable();
+        EnsureNotPreviewing();
         if (_clips == 0 || Duration == TimeSpan.Zero)
         {
             throw Refused("the timeline has nothing to render.");
@@ -366,6 +441,7 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         if (_timeline is not null)
         {
             EnsureUsable();
+            _preview?.Dispose();
             Gst.gst_object_unref(_timeline);
             _timeline = null;
         }
@@ -426,6 +502,15 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         if (taken == 0)
         {
             throw Refused($"the title does not take its {property}.");
+        }
+    }
+
+    private void EnsureNotPreviewing()
+    {
+        EnsureUsable();
+        if (_preview is not null)
+        {
+            throw new InvalidOperationException("The timeline is being previewed; dispose the preview first.");
         }
     }
 
