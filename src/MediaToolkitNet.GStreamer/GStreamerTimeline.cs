@@ -4,6 +4,8 @@
 #endregion
 
 using System.Globalization;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
 using MediaToolkitNet.Abstractions.Formats;
@@ -102,6 +104,7 @@ public sealed unsafe class GStreamerTimeline : IDisposable
     private void* _timeline;
     private bool _autoTransition;
     private int _clips;
+    private string? _transition;
     private GStreamerPipeline? _preview;
 
     /// <summary>An empty timeline with a video and an audio track.</summary>
@@ -118,6 +121,295 @@ public sealed unsafe class GStreamerTimeline : IDisposable
 
         // Floating, like any element: this reference keeps it while pipelines borrow it.
         Gst.gst_object_ref_sink(_timeline);
+    }
+
+    // A timeline that was loaded: its layers, their clips and their setting are read from it.
+    private GStreamerTimeline(void* timeline)
+    {
+        _timeline = timeline;
+        var layers = GstEditing.TimelineGetLayers(timeline);
+        for (var node = layers; node is not null; node = GstLayout.NextListNode(node))
+        {
+            var layer = GstLayout.DataOfListNode(node);
+            _layers.Add((nint)layer);
+            _autoTransition |= GstEditing.LayerGetAutoTransition(layer) != 0;
+            foreach (var clip in ClipsOf(layer))
+            {
+                _clips++;
+                Gst.gst_object_unref((void*)clip);
+            }
+
+            // The timeline keeps its layers.
+            Gst.gst_object_unref(layer);
+        }
+
+        if (layers is not null)
+        {
+            Gst.g_list_free(layers);
+        }
+    }
+
+    /// <summary>
+    /// The video transition between overlapping clips, by the name Editing Services gives it, such as <c>crossfade</c>,
+    /// <c>bar-wipe-lr</c>, <c>box-wipe-tl</c> or <c>clock-cw12</c>; null leaves each as it is, which for a new one is the
+    /// cross-fade. It is used for the whole timeline. Sound always cross-fades.
+    /// </summary>
+    /// <exception cref="MediaToolkitNetException">There is no transition of that name.</exception>
+    public string? Transition
+    {
+        get => _transition;
+        set
+        {
+            EnsureUsable();
+            if (value is not null)
+            {
+                Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+                using var nick = new Utf8Scoped(value, scratch);
+                if (GstEditing.EnumValueByNick(GstEditing.ClassRef(GstEditing.VideoTransitionType()), nick.Pointer) is null)
+                {
+                    throw Refused($"there is no transition named {value}.");
+                }
+            }
+
+            _transition = value;
+        }
+    }
+
+    /// <summary>
+    /// A project written by <see cref="Save"/>, or by another program that uses Editing Services (XGES). Its clips are
+    /// not handed out; more can be added.
+    /// </summary>
+    /// <param name="path">The project file.</param>
+    /// <exception cref="MediaToolkitNetException">The project, or a file it names, cannot be read.</exception>
+    public static GStreamerTimeline Load(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        Gst.EnsureLoaded();
+        GstEditing.Require();
+        if (!path.Contains("://", StringComparison.Ordinal) && !File.Exists(path))
+        {
+            throw Refused($"there is no project {path}.");
+        }
+
+        // Editing Services loads on the thread's main loop, so the thread gets one of its own for the time.
+        var context = GstEditing.ContextNew();
+        GstEditing.ContextPush(context);
+        try
+        {
+            Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+            using var uri = new Utf8Scoped(GStreamerProber.ToUri(path), scratch);
+            var project = GstEditing.ProjectNew(uri.Pointer);
+            var state = stackalloc int[2];
+            state[0] = 0;
+            state[1] = 0;
+            var loaded = Connect(project, "loaded"u8, (delegate* unmanaged[Cdecl]<void*, void*, int*, void>)&OnLoaded, state);
+            var broken = Connect(project, "error-loading-asset"u8, (delegate* unmanaged[Cdecl]<void*, void*, byte*, nuint, int*, void>)&OnAssetFailed, state);
+            try
+            {
+                void* error = null;
+                var timeline = GstEditing.AssetExtract(project, &error);
+                if (timeline is null)
+                {
+                    throw Refused($"{path} is not a project: {Gst.TakeError(error)}");
+                }
+
+                Gst.gst_object_ref_sink(timeline);
+                var until = Environment.TickCount64 + 60_000;
+                while (state[0] == 0 && state[1] == 0 && Environment.TickCount64 < until)
+                {
+                    if (GstEditing.ContextIteration(context, 0) == 0)
+                    {
+                        Thread.Sleep(5);
+                    }
+                }
+
+                if (state[0] == 0 || state[1] != 0)
+                {
+                    Gst.gst_object_unref(timeline);
+                    throw Refused(state[1] != 0 ? $"a file that {path} names cannot be read." : $"{path} did not load in a minute.");
+                }
+
+                return new GStreamerTimeline(timeline);
+            }
+            finally
+            {
+                GstEditing.SignalDisconnect(project, loaded);
+                GstEditing.SignalDisconnect(project, broken);
+                Gst.g_object_unref(project);
+            }
+        }
+        finally
+        {
+            GstEditing.ContextPop(context);
+            GstEditing.ContextUnref(context);
+        }
+    }
+
+    /// <summary>Writes the edit as a project (XGES) that <see cref="Load"/> reads. The media are named, not copied.</summary>
+    /// <param name="path">The project file; written beside the target and renamed over it.</param>
+    /// <exception cref="MediaToolkitNetException">It cannot be written.</exception>
+    public void Save(string path)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        EnsureNotPreviewing();
+        ApplyTransition();
+        GstEditing.TimelineCommit(_timeline);
+        using var partial = PartialOutput.Begin(path);
+        Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var uri = new Utf8Scoped(GStreamerProber.ToUri(partial.Path), scratch);
+        void* error = null;
+        if (GstEditing.TimelineSaveToUri(_timeline, uri.Pointer, null, 1, &error) == 0)
+        {
+            throw Refused($"{path} could not be written: {Gst.TakeError(error)}");
+        }
+
+        partial.Commit();
+    }
+
+    private static nuint Connect(void* target, ReadOnlySpan<byte> signal, void* handler, void* data)
+    {
+        fixed (byte* name = signal)
+        {
+            return GstEditing.SignalConnect(target, name, handler, data, null, 0);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnLoaded(void* project, void* timeline, int* state) => state[0] = 1;
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnAssetFailed(void* project, void* error, byte* id, nuint type, int* state) => state[1] = 1;
+
+    // Each clip with a reference of its own.
+    private static List<nint> ClipsOf(void* layer)
+    {
+        var clips = new List<nint>();
+        var list = GstEditing.LayerGetClips(layer);
+        for (var node = list; node is not null; node = GstLayout.NextListNode(node))
+        {
+            clips.Add((nint)GstLayout.DataOfListNode(node));
+        }
+
+        if (list is not null)
+        {
+            Gst.g_list_free(list);
+        }
+
+        return clips;
+    }
+
+    // Editing Services 1.26 leaves the picture black where a transition other than the cross-fade mixes a clip it has to
+    // scale, so that is refused rather than written.
+    private void CheckTransitionSizes()
+    {
+        if (_transition is null or "crossfade" || !_layers.Any(layer => HasTransition((void*)layer)))
+        {
+            return;
+        }
+
+        var (width, height) = VideoSize();
+        foreach (var layer in _layers)
+        {
+            foreach (var clip in ClipsOf((void*)layer))
+            {
+                var natural = NaturalSize((void*)clip);
+                Gst.gst_object_unref((void*)clip);
+                if (natural is { } size && size != (width, height))
+                {
+                    throw Refused(
+                        $"the transition {_transition} needs clips of the timeline's size, {width}x{height}: one is {size.Width}x{size.Height}.");
+                }
+            }
+        }
+    }
+
+    private static bool HasTransition(void* layer)
+    {
+        var found = false;
+        foreach (var clip in ClipsOf(layer))
+        {
+            found |= Gst.g_type_check_instance_is_a((void*)clip, GstEditing.TransitionClipType()) != 0;
+            Gst.gst_object_unref((void*)clip);
+        }
+
+        return found;
+    }
+
+    // The size of a clip's own picture; null when it has none, as a title has not.
+    private static (int Width, int Height)? NaturalSize(void* clip)
+    {
+        (int, int)? natural = null;
+        var children = GstEditing.ContainerGetChildren(clip, 0);
+        for (var node = children; node is not null; node = GstLayout.NextListNode(node))
+        {
+            var child = GstLayout.DataOfListNode(node);
+            int width, height;
+            if (Gst.g_type_check_instance_is_a(child, GstEditing.VideoSourceType()) != 0
+                && GstEditing.VideoSourceGetNaturalSize(child, &width, &height) != 0)
+            {
+                natural = (width, height);
+            }
+
+            Gst.gst_object_unref(child);
+        }
+
+        if (children is not null)
+        {
+            Gst.g_list_free(children);
+        }
+
+        return natural;
+    }
+
+    private (int Width, int Height) VideoSize()
+    {
+        (int, int) size = (1280, 720);
+        var tracks = GstEditing.TimelineGetTracks(_timeline);
+        for (var node = tracks; node is not null; node = GstLayout.NextListNode(node))
+        {
+            var track = GstLayout.DataOfListNode(node);
+            if (IsMedia(track, "video"))
+            {
+                var caps = GstEditing.TrackGetRestrictionCaps(track);
+                if (caps is not null)
+                {
+                    var format = GStreamerCaps.From(caps).Structures[0];
+                    size = (format.Get<int>("width"), format.Get<int>("height"));
+                    Gst.gst_mini_object_unref(caps);
+                }
+            }
+
+            Gst.gst_object_unref(track);
+        }
+
+        if (tracks is not null)
+        {
+            Gst.g_list_free(tracks);
+        }
+
+        return size;
+    }
+
+    // The transitions Editing Services made for the overlaps are clips of the layers.
+    private void ApplyTransition()
+    {
+        if (_transition is null)
+        {
+            return;
+        }
+
+        foreach (var layer in _layers)
+        {
+            foreach (var clip in ClipsOf((void*)layer))
+            {
+                if (Gst.g_type_check_instance_is_a((void*)clip, GstEditing.TransitionClipType()) != 0)
+                {
+                    Gst.SetProperty((void*)clip, "vtype", _transition);
+                }
+
+                Gst.gst_object_unref((void*)clip);
+            }
+        }
     }
 
     /// <summary>True when GStreamer Editing Services is installed.</summary>
@@ -164,6 +456,43 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         Restrict("video", string.Create(
             CultureInfo.InvariantCulture,
             $"video/x-raw,width={width},height={height},framerate={frameRate.Numerator}/{frameRate.Denominator}"));
+        Refit(width, height);
+    }
+
+    // A clip keeps the place it was given in the old picture, so each is fitted into the new one again.
+    private void Refit(int width, int height)
+    {
+        foreach (var layer in _layers)
+        {
+            foreach (var clip in ClipsOf((void*)layer))
+            {
+                var (naturalWidth, naturalHeight) = NaturalSize((void*)clip) ?? (width, height);
+                var scale = Math.Min((double)width / naturalWidth, (double)height / naturalHeight);
+                var fittedWidth = (int)Math.Round(naturalWidth * scale);
+                var fittedHeight = (int)Math.Round(naturalHeight * scale);
+
+                // A clip without a picture, and a transition, have none of these and are passed over.
+                Place((void*)clip, "width"u8, fittedWidth);
+                Place((void*)clip, "height"u8, fittedHeight);
+                Place((void*)clip, "posx"u8, (width - fittedWidth) / 2);
+                Place((void*)clip, "posy"u8, (height - fittedHeight) / 2);
+                Gst.gst_object_unref((void*)clip);
+            }
+        }
+    }
+
+    private static void Place(void* clip, ReadOnlySpan<byte> property, int number)
+    {
+        var value = stackalloc byte[GstTypes.ValueSize];
+        new Span<byte>(value, GstTypes.ValueSize).Clear();
+        Gst.g_value_init(value, GstTypes.Int);
+        Gst.g_value_set_int(value, number);
+        fixed (byte* name = property)
+        {
+            GstEditing.SetChildProperty(clip, name, value);
+        }
+
+        Gst.g_value_unset(value);
     }
 
     /// <summary>The sound the timeline is rendered at; 44.1 kHz stereo until set.</summary>
@@ -290,10 +619,13 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(videoSink);
         ArgumentException.ThrowIfNullOrWhiteSpace(audioSink);
         EnsureNotPreviewing();
+        ApplyTransition();
         if (_clips == 0 || Duration == TimeSpan.Zero)
         {
             throw Refused("the timeline has nothing to play.");
         }
+
+        CheckTransitionSizes();
 
         var pipeline = GStreamerPipeline.Create();
         var timeline = pipeline.Borrow(_timeline);
@@ -368,10 +700,13 @@ public sealed unsafe class GStreamerTimeline : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(profile);
         EnsureNotPreviewing();
+        ApplyTransition();
         if (_clips == 0 || Duration == TimeSpan.Zero)
         {
             throw Refused("the timeline has nothing to render.");
         }
+
+        CheckTransitionSizes();
 
         cancellation.ThrowIfCancellationRequested();
         using var partial = PartialOutput.Begin(outputPath);

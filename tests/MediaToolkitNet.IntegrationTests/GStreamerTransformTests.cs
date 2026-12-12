@@ -6,6 +6,7 @@
 using System.Runtime.Versioning;
 using FluentAssertions;
 using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.GStreamer;
 using MediaToolkitNet.GStreamer.Native;
@@ -125,6 +126,109 @@ public class GStreamerTransformTests
         register("Bad_Name", 1).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("Bad_Name");
         register("qos", true).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("qos");
         register("size", 1L).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("size");
+    }
+
+    private sealed class Collect(List<(byte First, int Length, long Time)> seen) : GStreamerCustomSink
+    {
+        public override void Render(ReadOnlySpan<byte> data, TimeSpan? timestamp)
+        {
+            lock (seen)
+            {
+                seen.Add((data[0], data.Length, (long)timestamp!.Value.TotalMilliseconds));
+            }
+        }
+    }
+
+    // Buffers filled with their own number, 100 ms each.
+    private sealed class Counting : GStreamerCustomSource
+    {
+        private int _next;
+        private int _count = 3;
+
+        public override void SetProperty(string name, object value) => _count = (int)value;
+
+        public override int BufferSize(GStreamerCaps caps) =>
+            caps.Structures[0].Get<int>("width") * caps.Structures[0].Get<int>("height") * 4;
+
+        public override bool Fill(Span<byte> data, out TimeSpan duration)
+        {
+            data.Fill((byte)_next);
+            duration = TimeSpan.FromMilliseconds(100);
+            return _next++ < _count;
+        }
+    }
+
+    private sealed class FirstChannel : GStreamerConverter
+    {
+        public override int BufferSize(GStreamerCaps caps)
+        {
+            var format = caps.Structures[0];
+            return format.Get<int>("width") * format.Get<int>("height") * (format.Get<string>("format") == "BGRA" ? 4 : 3);
+        }
+
+        public override bool Convert(ReadOnlySpan<byte> input, Span<byte> output, TimeSpan? timestamp)
+        {
+            for (var i = 0; i < output.Length / 3; i++)
+            {
+                output[i * 3] = (byte)(input[i * 4] + 1);
+            }
+
+            return true;
+        }
+    }
+
+    [GStreamerOnlyFact]
+    public void ASinkWrittenInDotNetIsGivenEveryBuffer()
+    {
+        var name = NewName("mtnsink");
+        var seen = new List<(byte First, int Length, long Time)>();
+        GStreamerCustomSink.Register(name, "video/x-raw,format=BGRA", () => new Collect(seen));
+
+        Run($"{Black}{name} sync=false");
+
+        seen.Should().HaveCount(10).And.OnlyContain(f => f.Length == 32 * 16 * 4 && f.First == 0);
+        seen.Select(f => f.Time).Should().BeInAscendingOrder();
+    }
+
+    [GStreamerOnlyFact]
+    public void ASourceWrittenInDotNetGivesBuffersUntilItSaysSo()
+    {
+        var name = NewName("mtnsource");
+        var sink = name + "s";
+        var seen = new List<(byte First, int Length, long Time)>();
+        GStreamerCustomSource.Register(
+            name, "video/x-raw,format=BGRA,width=[1,64],height=[1,64],framerate=10/1", () => new Counting(),
+            properties: new Dictionary<string, object> { ["count"] = 3 });
+        GStreamerCustomSink.Register(sink, "video/x-raw", () => new Collect(seen));
+
+        Run($"{name} count=5 ! video/x-raw,width=8,height=4 ! {sink} sync=false");
+
+        seen.Should().Equal(Enumerable.Range(0, 5).Select(i => ((byte)i, 8 * 4 * 4, i * 100L)));
+    }
+
+    [GStreamerOnlyFact]
+    public void AConverterWrittenInDotNetGivesAnotherFormatOfTheSameSize()
+    {
+        var name = NewName("mtnconvert");
+        GStreamerConverter.Register(name, "video/x-raw,format=BGRA", "video/x-raw,format=RGB", () => new FirstChannel());
+
+        using var pipeline = GStreamerPipeline.Parse($"{Black}{name} ! appsink name=sink sync=false");
+        var sink = pipeline.GetSink("sink");
+        pipeline.Play();
+        var seen = new List<(int Width, int Height, PixelFormat Format, byte First)>();
+        while (sink.TryPullVideo(TimeSpan.FromSeconds(5), (in VideoFrame f) =>
+                   seen.Add((f.Format.Width, f.Format.Height, f.Format.PixelFormat, f.GetPlane(0)[0]))))
+        {
+        }
+
+        seen.Should().HaveCount(10).And.OnlyContain(f => f.Width == 32 && f.Height == 16 && f.Format == PixelFormat.Rgb24 && f.First == 1);
+    }
+
+    private static void Run(string description)
+    {
+        using var pipeline = GStreamerPipeline.Parse(description);
+        pipeline.Play();
+        pipeline.WaitForCompletion(TimeSpan.FromSeconds(10)).Should().BeTrue("the stream ends");
     }
 
     private static List<(byte Blue, byte Alpha)> Pull(string description)

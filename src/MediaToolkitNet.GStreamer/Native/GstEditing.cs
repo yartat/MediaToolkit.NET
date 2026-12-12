@@ -41,6 +41,31 @@ internal static unsafe class GstEditing
     public static delegate* unmanaged[Cdecl]<void*, void*, int> ContainerAdd;
     public static delegate* unmanaged[Cdecl]<void*, byte*, byte*, int> SetChildProperty;
 
+    public static delegate* unmanaged[Cdecl]<void*, byte*, void*, int, void**, int> TimelineSaveToUri;
+    public static delegate* unmanaged[Cdecl]<byte*, void*> ProjectNew;
+    public static delegate* unmanaged[Cdecl]<void*, void**, void*> AssetExtract;
+    public static delegate* unmanaged[Cdecl]<void*, void*> TimelineGetLayers;
+    public static delegate* unmanaged[Cdecl]<void*, void*> LayerGetClips;
+    public static delegate* unmanaged[Cdecl]<void*, int> LayerGetAutoTransition;
+    public static delegate* unmanaged[Cdecl]<nuint> TransitionClipType;
+    public static delegate* unmanaged[Cdecl]<nuint> VideoTransitionType;
+
+    public static delegate* unmanaged[Cdecl]<void*, void*> TrackGetRestrictionCaps;
+    public static delegate* unmanaged[Cdecl]<void*, int, void*> ContainerGetChildren;
+    public static delegate* unmanaged[Cdecl]<nuint> VideoSourceType;
+    public static delegate* unmanaged[Cdecl]<void*, int*, int*, int> VideoSourceGetNaturalSize;
+
+    // Of GObject and GLib, needed only to load a project and to check a transition's name.
+    public static delegate* unmanaged[Cdecl]<void*, byte*, void*, void*, void*, int, nuint> SignalConnect;
+    public static delegate* unmanaged[Cdecl]<void*, nuint, void> SignalDisconnect;
+    public static delegate* unmanaged[Cdecl]<nuint, void*> ClassRef;
+    public static delegate* unmanaged[Cdecl]<void*, byte*, void*> EnumValueByNick;
+    public static delegate* unmanaged[Cdecl]<void*> ContextNew;
+    public static delegate* unmanaged[Cdecl]<void*, void> ContextPush;
+    public static delegate* unmanaged[Cdecl]<void*, void> ContextPop;
+    public static delegate* unmanaged[Cdecl]<void*, int, int> ContextIteration;
+    public static delegate* unmanaged[Cdecl]<void*, void> ContextUnref;
+
     public static bool IsAvailable
     {
         get
@@ -117,6 +142,29 @@ internal static unsafe class GstEditing
         TitleClipNew = (delegate* unmanaged[Cdecl]<void*>)ges.GetExport("ges_title_clip_new");
         ContainerAdd = (delegate* unmanaged[Cdecl]<void*, void*, int>)ges.GetExport("ges_container_add");
         SetChildProperty = (delegate* unmanaged[Cdecl]<void*, byte*, byte*, int>)ges.GetExport("ges_timeline_element_set_child_property");
+        TimelineSaveToUri = (delegate* unmanaged[Cdecl]<void*, byte*, void*, int, void**, int>)ges.GetExport("ges_timeline_save_to_uri");
+        ProjectNew = (delegate* unmanaged[Cdecl]<byte*, void*>)ges.GetExport("ges_project_new");
+        AssetExtract = (delegate* unmanaged[Cdecl]<void*, void**, void*>)ges.GetExport("ges_asset_extract");
+        TimelineGetLayers = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_timeline_get_layers");
+        LayerGetClips = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_layer_get_clips");
+        LayerGetAutoTransition = (delegate* unmanaged[Cdecl]<void*, int>)ges.GetExport("ges_layer_get_auto_transition");
+        TransitionClipType = (delegate* unmanaged[Cdecl]<nuint>)ges.GetExport("ges_transition_clip_get_type");
+        VideoTransitionType = (delegate* unmanaged[Cdecl]<nuint>)ges.GetExport("ges_video_standard_transition_type_get_type");
+
+        SignalConnect = (delegate* unmanaged[Cdecl]<void*, byte*, void*, void*, void*, int, nuint>)
+            Gst.GObject.GetExport("g_signal_connect_data");
+        SignalDisconnect = (delegate* unmanaged[Cdecl]<void*, nuint, void>)Gst.GObject.GetExport("g_signal_handler_disconnect");
+        ClassRef = (delegate* unmanaged[Cdecl]<nuint, void*>)Gst.GObject.GetExport("g_type_class_ref");
+        EnumValueByNick = (delegate* unmanaged[Cdecl]<void*, byte*, void*>)Gst.GObject.GetExport("g_enum_get_value_by_nick");
+        ContextNew = (delegate* unmanaged[Cdecl]<void*>)Gst.GLib.GetExport("g_main_context_new");
+        ContextPush = (delegate* unmanaged[Cdecl]<void*, void>)Gst.GLib.GetExport("g_main_context_push_thread_default");
+        ContextPop = (delegate* unmanaged[Cdecl]<void*, void>)Gst.GLib.GetExport("g_main_context_pop_thread_default");
+        ContextIteration = (delegate* unmanaged[Cdecl]<void*, int, int>)Gst.GLib.GetExport("g_main_context_iteration");
+        ContextUnref = (delegate* unmanaged[Cdecl]<void*, void>)Gst.GLib.GetExport("g_main_context_unref");
+        TrackGetRestrictionCaps = (delegate* unmanaged[Cdecl]<void*, void*>)ges.GetExport("ges_track_get_restriction_caps");
+        ContainerGetChildren = (delegate* unmanaged[Cdecl]<void*, int, void*>)ges.GetExport("ges_container_get_children");
+        VideoSourceType = (delegate* unmanaged[Cdecl]<nuint>)ges.GetExport("ges_video_source_get_type");
+        VideoSourceGetNaturalSize = (delegate* unmanaged[Cdecl]<void*, int*, int*, int>)ges.GetExport("ges_video_source_get_natural_size");
         _loaded = true;
     }
 }

@@ -322,6 +322,89 @@ public class GStreamerTimelineTests
     }
 
     [GStreamerTimelineFact]
+    public void OverlappingClipsAreWipedWhenThatTransitionIsChosen()
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("wipe.webm");
+        using var timeline = new GStreamerTimeline { AutoTransition = true };
+        var unknown = () => timeline.Transition = "no-such-wipe";
+        unknown.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("no-such-wipe");
+        timeline.Transition = "bar-wipe-lr";
+        timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1.5));
+        timeline.AddClip(Clip(media, "blue"), TimeSpan.FromSeconds(0.5), TimeSpan.FromSeconds(1.5));
+
+        // Editing Services draws nothing where it wipes a clip it has to scale, so that is refused.
+        var scaled = () => timeline.Render(output, WebM);
+        scaled.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("160x120");
+        timeline.SetVideoFormat(160, 120, new Rational(30, 1));
+
+        timeline.Render(output, WebM);
+
+        // Half way through, the wipe stands in the middle: one clip on each side of it, neither mixed.
+        var (left, right) = SidesAt(output, 1.0);
+        ShouldBeBlue(left);
+        ShouldBeRed(right);
+    }
+
+    [GStreamerTimelineFact]
+    public void AuditAClipAddedBeforeTheSizeIsChangedIsStillInThePicture()
+    {
+        using var media = new TestMedia();
+        var output = media.PathTo("small.webm");
+        using var timeline = new GStreamerTimeline();
+        timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+        timeline.SetVideoFormat(160, 120, new Rational(30, 1));
+
+        timeline.Render(output, WebM);
+
+        var (left, right) = SidesAt(output, 0.5);
+        ShouldBeRed(left);
+        ShouldBeRed(right);
+    }
+
+    [GStreamerTimelineFact]
+    public void ASavedProjectIsLoadedAndRenderedAsItWas()
+    {
+        using var media = new TestMedia();
+        var project = media.PathTo("edit.xges");
+        var output = media.PathTo("loaded.webm");
+        using (var timeline = new GStreamerTimeline())
+        {
+            timeline.SetVideoFormat(320, 240, new Rational(30, 1));
+            timeline.AddClip(Clip(media, "red"), TimeSpan.Zero, TimeSpan.FromSeconds(1));
+            timeline.AddClip(Clip(media, "blue"), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+            timeline.Save(project);
+        }
+
+        using var loaded = GStreamerTimeline.Load(project);
+        loaded.Duration.Should().Be(TimeSpan.FromSeconds(2));
+        loaded.Render(output, WebM);
+
+        var video = new FFmpegProber().Probe(output).OfKind(MediaStreamKind.Video).Should().ContainSingle().Which.Video!.Value;
+        (video.Width, video.Height).Should().Be((320, 240));
+        ShouldBeRed(ColourAt(output, 0.5));
+        ShouldBeBlue(ColourAt(output, 1.5));
+
+        var missing = () => GStreamerTimeline.Load(media.PathTo("nothing.xges"));
+        missing.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("nothing.xges");
+    }
+
+    private static ((int Red, int Blue) Left, (int Red, int Blue) Right) SidesAt(string path, double seconds)
+    {
+        using var reader = FFmpegMediaReader.Open(path, new MediaReaderOptions { VideoPixelFormat = PixelFormat.Bgra32 });
+        var sides = ((0, 0), (0, 0));
+        reader.Video!.TryReadAt(TimeSpan.FromSeconds(seconds), (in VideoFrame f) =>
+        {
+            var row = f.GetPlane(0);
+            var start = f.Format.Height / 2 * f.Stride(0);
+            var left = start + (f.Format.Width / 4 * 4);
+            var right = start + (f.Format.Width * 3 / 4 * 4);
+            sides = ((row[left + 2], row[left]), (row[right + 2], row[right]));
+        }).Should().BeTrue();
+        return sides;
+    }
+
+    [GStreamerTimelineFact]
     public void WhatCannotBeDoneIsRefusedAndAnExistingOutputIsLeftAlone()
     {
         using var media = new TestMedia();

@@ -442,8 +442,8 @@ sink.TryPullData(timeout, (in GStreamerData data) =>
 A sink keeps its last buffer (`enable-last-sample`), and `appsink` its first, until it stops, so not every buffer comes
 back while the pipeline runs. OpenGL and CUDA memory are not exposed.
 
-An **element can be written in .NET**: a transform that changes buffers where they are, or drops them. Registered once,
-it is used by name like any other, in a parsed description too:
+An **element can be written in .NET**. Registered once, it is used by name like any other, in a parsed description too.
+The simplest is a transform, which changes buffers where they are or drops them:
 
 ```csharp
 sealed class Invert : GStreamerTransform
@@ -459,8 +459,17 @@ GStreamerTransform.Register("invert", "video/x-raw,format=BGRA", () => new Inver
 using var pipeline = GStreamerPipeline.Parse("videotestsrc ! video/x-raw,format=BGRA ! invert ! videoconvert ! autovideosink");
 ```
 
-`Process` runs on the streaming thread, which waits for it. The format going out is the format coming in, and a buffer
-keeps its size; sources, sinks and converters cannot be written yet.
+`Process` runs on the streaming thread, which waits for it. The other kinds are registered the same way:
+
+| Class | Implements | Registered with |
+|---|---|---|
+| `GStreamerTransform` | `Process`: same format and size out as in | one caps |
+| `GStreamerConverter` | `Convert` into a new buffer, `BufferSize` of a format | input caps and output caps |
+| `GStreamerCustomSource` | `Fill` until it returns false, `BufferSize` | one caps |
+| `GStreamerCustomSink` | `Render` | one caps |
+
+A converter changes the fields its two caps name; the rest, such as size and frame rate, is the same on both sides. A
+source stamps its buffers from the durations it gives, starting at zero; it is not live and cannot seek.
 
 An element can have **properties of its own**, each registered with a default that also says its type (`bool`, `int`,
 `double` or `string`). A description and `SetValue` set them, and the instance is told on the streaming thread:
@@ -660,6 +669,10 @@ using (var preview = timeline.Preview())
     preview.WaitForCompletion(TimeSpan.FromMinutes(5));
 }
 ```
+
+`Transition = "bar-wipe-lr"` (or `box-wipe-tl`, `clock-cw12`, the other names Editing Services has) replaces the
+cross-fade of the pictures; every clip then has to be the size of the timeline, or the render is refused. `Save` writes
+the edit as a project (XGES), and `GStreamerTimeline.Load` reads one back.
 
 The profile is `encodebin`'s: `container:video:audio`, as caps. `Render` returns when the file is written, and writes
 beside the target, so a failed or cancelled render leaves what was there. The picture is 1280x720 at 30 frames a second

@@ -329,6 +329,9 @@ public static class GstTypes
     /// <summary>G_TYPE_UINT, the fundamental type 7.</summary>
     internal const nuint UInt = 7 << 2;
 
+    // G_TYPE_INT.
+    internal const nuint Int = 6 << 2;
+
     /// <summary>sizeof(GValue): a GType and two 8-byte data slots.</summary>
     public const int ValueSize = 24;
 
