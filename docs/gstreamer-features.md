@@ -63,7 +63,7 @@ Out of scope here, because they implement shared interfaces: `GStreamerPlayer`, 
 | 36 | WebRTC (`webrtcbin`, WHIP, WHEP) | Done | `GStreamerWebRtcPeer`; not tried with a browser or media server; no TURN or data channels |
 | 37 | Network statistics (SRT, RTP, RTSP) | Partial | `GetValue("stats")` and `Emit`; `multiudpsink` and `srtsrc` tried, RTP and RTSP not |
 | 38 | Device hot-plug monitoring (`GstDeviceMonitor`) | Partial | `GStreamerDeviceMonitor`; listing tried, the added and removed events not |
-| 39 | Zero-copy memory (DMABuf, GL, CUDA) | Partial | `PushNoCopy`, `PushDmaBuf`, `DmaBufFd`; DMABuf tried with `memfd` only; no GL or CUDA |
+| 39 | Zero-copy memory (DMABuf, GL, CUDA) | Partial | `PushNoCopy`, `PushDmaBuf`, `DmaBufFd`, `GStreamerGlContext` with `PushGlTexture`/`TryPullGlTexture` (EGL, RGBA); DMABuf tried with `memfd` only; no CUDA |
 | 40 | Editing timeline (GStreamer Editing Services) | Done | `GStreamerTimeline`: clips, layers, cross-fade and wipes, effects, plain titles, output size and rates, preview, render, XGES projects; wipes need clips of the output size |
 | 41 | Elements written in .NET | Done | `GStreamerTransform`, `GStreamerConverter`, `GStreamerCustomSource`, `GStreamerCustomSink`, with properties; one pad each way, no live or seekable sources |
 

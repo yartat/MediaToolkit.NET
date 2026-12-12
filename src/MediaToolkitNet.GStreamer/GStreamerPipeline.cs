@@ -359,6 +359,17 @@ public sealed unsafe class GStreamerPipeline : IDisposable
     }
 
     /// <summary>
+    /// Makes the OpenGL elements of this pipeline work with textures the application can use too. Call it before
+    /// <see cref="Play"/>.
+    /// </summary>
+    /// <param name="gl">The shared context.</param>
+    public void UseGl(GStreamerGlContext gl)
+    {
+        ArgumentNullException.ThrowIfNull(gl);
+        EnsureAlive();
+        gl.Share(_pipeline);
+    }
+    /// <summary>
     /// Wraps the <c>appsink</c> the description named, for reading frames.
     /// </summary>
     /// <param name="name">The name given to the appsink in the description.</param>

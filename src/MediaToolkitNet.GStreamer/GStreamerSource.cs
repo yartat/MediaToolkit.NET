@@ -299,6 +299,70 @@ public sealed unsafe class GStreamerSource : IDisposable
             : throw new MediaToolkitNetException(GstConstants.BackendName, $"the descriptor {fd} could not be wrapped.", 0);
     }
 
+    /// <summary>
+    /// Pushes a texture of the application's context without copying it. The source's caps must be
+    /// <c>video/x-raw(memory:GLMemory),format=RGBA</c> with the texture's size and <c>texture-target=2D</c>.
+    /// </summary>
+    /// <param name="gl">The context the pipeline was given with <see cref="GStreamerPipeline.UseGl"/>.</param>
+    /// <param name="texture">
+    /// An RGBA <c>GL_TEXTURE_2D</c>. Finish the drawing into it (<c>glFinish</c>) before the call, and neither change nor
+    /// delete it before <paramref name="released"/>.
+    /// </param>
+    /// <param name="timestamp">When it is presented.</param>
+    /// <param name="duration">How long it lasts, or null.</param>
+    /// <param name="released">Called once when nothing in the pipeline uses the texture any more.</param>
+    /// <returns>False when the pipeline takes no more data.</returns>
+    /// <exception cref="InvalidOperationException">The source's caps are not RGBA GLMemory.</exception>
+    /// <exception cref="NotSupportedException"><c>libgstgl-1.0</c> is not installed.</exception>
+    public bool PushGlTexture(GStreamerGlContext gl, uint texture, TimeSpan timestamp, TimeSpan? duration = null, Action? released = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(gl);
+        ArgumentOutOfRangeException.ThrowIfZero(texture);
+        GstGl.EnsureLoaded();
+        var size = GlSize();
+
+        var info = stackalloc byte[GstGl.VideoInfoSize];
+        GstGl.SetVideoInfo(info, GstGl.VideoFormatRgba, size.Width, size.Height);
+        var (data, notify) = GstMemory.Notification(Reported(released));
+        var parameters = GstGl.WrappedTextureParams(
+            gl.Shared, null, info, 0, null, GstGl.Target2D, GstGl.FormatRgba, texture, (void*)data, (void*)notify);
+        var allocator = GstGl.DefaultAllocator(gl.Shared);
+        var memory = GstGl.Allocate(allocator, parameters);
+        GstGl.FreeParams(parameters);
+        Gst.gst_object_unref(allocator);
+        if (memory is null)
+        {
+            throw new MediaToolkitNetException(GstConstants.BackendName, $"the texture {texture} could not be wrapped.", 0);
+        }
+
+        var buffer = Gst.gst_buffer_new();
+        Gst.gst_buffer_append_memory(buffer, memory);
+        return Submit(buffer, timestamp, duration);
+    }
+
+    // The size the source declared, when what it declared is RGBA textures.
+    private (int Width, int Height) GlSize()
+    {
+        var caps = GstGl.SourceCaps(_element.Handle);
+        if (caps is not null)
+        {
+            try
+            {
+                var format = GstMediaFormat.From(caps);
+                if (format.Video is { PixelFormat: PixelFormat.Rgba32 } video && format.Caps.Contains("memory:GLMemory"))
+                {
+                    return (video.Width, video.Height);
+                }
+            }
+            finally
+            {
+                Gst.gst_mini_object_unref(caps);
+            }
+        }
+
+        throw new InvalidOperationException("a texture needs the source's caps to be video/x-raw(memory:GLMemory),format=RGBA.");
+    }
     // What the caller's action throws is reported, since it runs where nothing could catch it.
     private Action? Reported(Action? released)
     {

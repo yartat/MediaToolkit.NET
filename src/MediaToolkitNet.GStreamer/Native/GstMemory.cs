@@ -92,6 +92,10 @@ internal static unsafe class GstMemory
         }
     }
 
+    /// <summary>The data and destroy notify that run <paramref name="released"/> once, for a native object.</summary>
+    public static (nint Data, nint Notify) Notification(Action? released) => released is null
+        ? (0, 0)
+        : (Register(released), (nint)(delegate* unmanaged[Cdecl]<void*, void>)&OnReleased);
     // The native side is given a number, which is spent when the callback runs, so nothing can run it twice.
     private static nint Register(Action released)
     {

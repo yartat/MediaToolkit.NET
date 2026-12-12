@@ -440,7 +440,20 @@ sink.TryPullData(timeout, (in GStreamerData data) =>
 ```
 
 A sink keeps its last buffer (`enable-last-sample`), and `appsink` its first, until it stops, so not every buffer comes
-back while the pipeline runs. OpenGL and CUDA memory are not exposed.
+back while the pipeline runs.
+
+**OpenGL textures** pass between your EGL context and a pipeline without leaving the graphics device (`libgstgl-1.0`;
+CUDA memory is not exposed):
+
+```csharp
+using var gl = GStreamerGlContext.FromCurrentEgl(eglDisplay);   // your context, current on this thread
+pipeline.UseGl(gl);                                             // before Play
+
+source.PushGlTexture(gl, texture, timestamp, released: () => pool.Return(texture));   // glFinish your drawing first
+sink.TryPullGlTexture(gl, timeout, frame => Draw(frame.Id, frame.Width, frame.Height));
+```
+
+Both ends carry `video/x-raw(memory:GLMemory),format=RGBA` caps; `PushGlTexture` also wants `texture-target=2D`.
 
 An **element can be written in .NET**. Registered once, it is used by name like any other, in a parsed description too.
 The simplest is a transform, which changes buffers where they are or drops them:

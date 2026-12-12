@@ -129,6 +129,80 @@ public sealed unsafe class GStreamerSink : IDisposable
     }
 
     /// <summary>
+    /// Takes the next video frame as the texture it is, waiting up to <paramref name="timeout"/>. The sink's caps must
+    /// be <c>video/x-raw(memory:GLMemory),format=RGBA</c>.
+    /// </summary>
+    /// <param name="gl">The context the pipeline was given with <see cref="GStreamerPipeline.UseGl"/>.</param>
+    /// <param name="timeout">How long to wait for a sample; negative waits forever.</param>
+    /// <param name="handler">Receives the texture, whose pixels are ready and stay until it returns.</param>
+    /// <returns>False on a timeout or at the end of the stream.</returns>
+    /// <exception cref="InvalidOperationException">The sink does not deliver RGBA GLMemory.</exception>
+    public bool TryPullGlTexture(GStreamerGlContext gl, TimeSpan timeout, Action<GStreamerGlTexture> handler)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(gl);
+        ArgumentNullException.ThrowIfNull(handler);
+        GstGl.EnsureLoaded();
+
+        var sample = Gst.gst_app_sink_try_pull_sample(_element.Handle, Nanoseconds(timeout));
+        if (sample is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var caps = Gst.gst_sample_get_caps(sample);
+            var buffer = Gst.gst_sample_get_buffer(sample);
+            if (caps is null || buffer is null)
+            {
+                return false;
+            }
+
+            var format = GstMediaFormat.From(caps);
+            if (format.Video is not { PixelFormat: PixelFormat.Rgba32 } video
+                || Gst.gst_buffer_n_memory(buffer) != 1
+                || GstGl.IsGlMemory(Gst.gst_buffer_peek_memory(buffer, 0)) == 0)
+            {
+                throw new InvalidOperationException(
+                    $"the sink delivered {format.Caps}; a texture needs video/x-raw(memory:GLMemory),format=RGBA.");
+            }
+
+            var info = stackalloc byte[GstLayout.MapInfoSize];
+            new Span<byte>(info, GstLayout.MapInfoSize).Clear();
+            if (Gst.gst_buffer_map(buffer, info, (int)GstMapFlags.Read | GstGl.MapGl) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                // Mapping may be what fills the texture (glupload uploads lazily), and drawing into it may still be going
+                // on in GStreamer's context: a new point after the map, waited for, makes it visible in the application's.
+                var sync = GstGl.BufferMeta(buffer, GstGl.SyncMetaApi());
+                if (sync is not null)
+                {
+                    GstGl.SetSyncPoint(sync, gl.Shared);
+                    GstGl.WaitCpu(sync, gl.Shared);
+                }
+
+                var pts = GstLayout.PtsOfBuffer(buffer);
+                handler(new GStreamerGlTexture(
+                    **(uint**)(info + GstLayout.MapInfoData), video.Width, video.Height,
+                    pts == GstConstants.ClockTimeNone ? null : new TimeSpan((long)pts / GstConstants.NanosecondsPerTick)));
+                return true;
+            }
+            finally
+            {
+                Gst.gst_buffer_unmap(buffer, info);
+            }
+        }
+        finally
+        {
+            Gst.gst_mini_object_unref(sample);
+        }
+    }
+    /// <summary>
     /// Takes the next sample as the bytes it is, encoded or raw, with its times and flags: how packets of an encoder or
     /// a parser are read.
     /// </summary>
