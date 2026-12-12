@@ -65,7 +65,7 @@ Out of scope here, because they implement shared interfaces: `GStreamerPlayer`, 
 | 38 | Device hot-plug monitoring (`GstDeviceMonitor`) | Partial | `GStreamerDeviceMonitor`; listing tried, the added and removed events not |
 | 39 | Zero-copy memory (DMABuf, GL, CUDA) | Partial | `PushNoCopy`, `PushDmaBuf`, `DmaBufFd`; DMABuf tried with `memfd` only; no GL or CUDA |
 | 40 | Editing timeline (GStreamer Editing Services) | Partial | `GStreamerTimeline`: clips, layers, cross-fade, effects, plain titles, output size and rates, preview, render; no other transitions or project files |
-| 41 | Elements written in .NET | Partial | `GStreamerTransform`: in-place transforms only; no sources, sinks, properties or format changes |
+| 41 | Elements written in .NET | Partial | `GStreamerTransform`: in-place transforms with `bool`, `int`, `double` and `string` properties; no sources, sinks or format changes |
 
 ## Suggested order
 

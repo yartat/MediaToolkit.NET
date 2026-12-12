@@ -60,6 +60,73 @@ public class GStreamerTransformTests
         }
     }
 
+    private sealed class Add : GStreamerTransform
+    {
+        private int _amount = 10;
+
+        public override void SetProperty(string name, object value)
+        {
+            if (name == "amount")
+            {
+                _amount = (int)value;
+            }
+        }
+
+        public override bool Process(Span<byte> data, TimeSpan? timestamp)
+        {
+            for (var i = 0; i < data.Length; i++)
+            {
+                data[i] = (byte)(data[i] + _amount);
+            }
+
+            return true;
+        }
+    }
+
+    private static readonly Dictionary<string, object> AddProperties = new()
+    {
+        ["amount"] = 10,
+        ["enabled"] = true,
+        ["gain"] = 1.5,
+        ["label"] = "none",
+    };
+
+    [GStreamerOnlyFact]
+    public void PropertiesAreSetFromADescriptionAndFromCodeAndReachTheInstance()
+    {
+        var name = NewName("mtnadd");
+        GStreamerTransform.Register(name, "video/x-raw,format=BGRA", () => new Add(), properties: AddProperties);
+
+        Pull($"{Black}{name} amount=7").Should().HaveCount(10).And.OnlyContain(f => f.Blue == 7);
+
+        using var pipeline = GStreamerPipeline.Parse($"{Black}{name} name=add label=hello ! appsink name=sink sync=false");
+        var element = pipeline.FindElement("add")!;
+        element.GetValue("amount").Should().Be(10);
+        element.GetValue("enabled").Should().Be(true);
+        element.GetValue("gain").Should().Be(1.5);
+        element.GetValue("label").Should().Be("hello");
+
+        element.SetValue("amount", 20);
+        element.GetValue("amount").Should().Be(20);
+
+        var sink = pipeline.GetSink("sink");
+        pipeline.Play();
+        byte first = 0;
+        sink.TryPullVideo(TimeSpan.FromSeconds(5), (in VideoFrame f) => first = f.GetPlane(0)[0]).Should().BeTrue();
+        first.Should().Be(20);
+    }
+
+    [GStreamerOnlyFact]
+    public void APropertyThatCannotBeMadeIsRefused()
+    {
+        var register = (string property, object value) => () => GStreamerTransform.Register(
+            NewName("mtnbad"), "video/x-raw", () => new Add(), properties: new Dictionary<string, object> { [property] = value });
+
+        register("Bad_Name", 1).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("Bad_Name");
+        register("qos", true).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("qos");
+        register("size", 1L).Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("size");
+    }
+
     private static List<(byte Blue, byte Alpha)> Pull(string description)
     {
         using var pipeline = GStreamerPipeline.Parse(description + " ! appsink name=sink sync=false");

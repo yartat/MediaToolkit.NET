@@ -456,7 +456,17 @@ using var pipeline = GStreamerPipeline.Parse("videotestsrc ! video/x-raw,format=
 ```
 
 `Process` runs on the streaming thread, which waits for it. The format going out is the format coming in, and a buffer
-keeps its size; sources, sinks, converters and elements with properties of their own cannot be written yet.
+keeps its size; sources, sinks and converters cannot be written yet.
+
+An element can have **properties of its own**, each registered with a default that also says its type (`bool`, `int`,
+`double` or `string`). A description and `SetValue` set them, and the instance is told on the streaming thread:
+
+```csharp
+// in the class: public override void SetProperty(string name, object value) { if (name == "amount") _amount = (int)value; }
+GStreamerTransform.Register("brighten", "video/x-raw,format=BGRA", () => new Brighten(),
+    properties: new Dictionary<string, object> { ["amount"] = 10 });
+// ... ! brighten amount=40 ! ...
+```
 
 The pipeline's **bus** reports what happens inside it, and an element's **signals** can be handled, with no GLib main loop:
 

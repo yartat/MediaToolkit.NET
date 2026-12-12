@@ -26,6 +26,10 @@ namespace MediaToolkitNet.GStreamer;
 /// The element takes and gives the same format and cannot change a buffer's size. A registration lasts as long as the
 /// process: GLib has no way to take a type back.
 /// </para>
+/// <para>
+/// Properties named at registration are the element's own: a pipeline description and
+/// <see cref="GStreamerElement.SetValue"/> set them, and <see cref="SetProperty"/> hands each value set to the instance.
+/// </para>
 /// </remarks>
 [SupportedOSPlatform("linux")]
 public abstract unsafe class GStreamerTransform : IDisposable
@@ -38,11 +42,24 @@ public abstract unsafe class GStreamerTransform : IDisposable
 
     private static readonly Lock Gate = new();
     private static readonly ConcurrentDictionary<nuint, Registration> Types = new();
-    private static readonly ConcurrentDictionary<nint, (GStreamerTransform Instance, Registration Of)> Instances = new();
+    private static readonly ConcurrentDictionary<nint, ElementState> Elements = new();
+
+    // What GstBaseTransform and the classes under it have already.
+    private static readonly string[] TakenProperties = ["name", "parent", "qos"];
 
     /// <summary>Called when the format is settled, before the first buffer, and again if it changes.</summary>
     /// <param name="caps">The format of what comes in and goes out.</param>
     public virtual void SetCaps(GStreamerCaps caps)
+    {
+    }
+
+    /// <summary>
+    /// Told a property's value on the streaming thread, before the work that follows its being set. A property never set
+    /// is not told: the instance starts with the default it was registered with.
+    /// </summary>
+    /// <param name="name">The property.</param>
+    /// <param name="value">A <see cref="bool"/>, <see cref="int"/>, <see cref="double"/> or <see cref="string"/>, as the default is.</param>
+    public virtual void SetProperty(string name, object value)
     {
     }
 
@@ -62,10 +79,17 @@ public abstract unsafe class GStreamerTransform : IDisposable
     /// <param name="onError">
     /// Told what an instance threw. The element then fails the stream, which the pipeline reports as an error of the source.
     /// </param>
+    /// <param name="properties">
+    /// The element's properties, each with its default, which also says its type: <see cref="bool"/>, <see cref="int"/>,
+    /// <see cref="double"/> or <see cref="string"/>. A name is lower-case letters, digits and hyphens.
+    /// </param>
     /// <exception cref="MediaToolkitNetException">
-    /// The name is taken, the caps are not caps, or GStreamer's base class is not laid out as expected.
+    /// The name is taken, the caps are not caps, a property cannot be made, or GStreamer's base class is not laid out as
+    /// expected.
     /// </exception>
-    public static void Register(string name, string caps, Func<GStreamerTransform> create, Action<Exception>? onError = null)
+    public static void Register(
+        string name, string caps, Func<GStreamerTransform> create, Action<Exception>? onError = null,
+        IReadOnlyDictionary<string, object>? properties = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(caps);
@@ -73,6 +97,21 @@ public abstract unsafe class GStreamerTransform : IDisposable
         Gst.EnsureLoaded();
 
         var parsed = GStreamerCaps.Parse(caps);
+        KeyValuePair<string, object>[] declared = [.. properties ?? new Dictionary<string, object>()];
+        foreach (var (property, value) in declared)
+        {
+            if (property.Length == 0 || !char.IsAsciiLetterLower(property[0]) || TakenProperties.Contains(property)
+                || !property.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-'))
+            {
+                throw Refused($"an element cannot have a property named {property}.");
+            }
+
+            if (value is not (bool or int or double or string))
+            {
+                throw Refused($"property {property} is not a bool, int, double or string.");
+            }
+        }
+
         lock (Gate)
         {
             if (GStreamerElements.Exists(name))
@@ -94,7 +133,7 @@ public abstract unsafe class GStreamerTransform : IDisposable
 
             var type = layout.Register(
                 layout.Parent, typeUtf8.Pointer, layout.ClassSize, &ClassInit, layout.InstanceSize, null, 0);
-            Types[type] = new Registration(name, parsed.ToString(), create, onError);
+            Types[type] = new Registration(name, parsed.ToString(), create, onError, declared);
             if (type == 0 || layout.ElementRegister(null, nameUtf8.Pointer, 0, type) == 0)
             {
                 Types.TryRemove(type, out _);
@@ -129,6 +168,19 @@ public abstract unsafe class GStreamerTransform : IDisposable
 
             *(void**)((byte*)klass + layout.SetCapsSlot) = (delegate* unmanaged[Cdecl]<void*, void*, void*, int>)&OnSetCaps;
             *(void**)((byte*)klass + layout.TransformSlot) = (delegate* unmanaged[Cdecl]<void*, void*, int>)&OnTransform;
+
+            if (registration.Properties.Length > 0)
+            {
+                // GLib calls these for the properties of this class only; the parent's go to the parent's own.
+                *(void**)((byte*)klass + BaseTransformLayout.SetPropertySlot) =
+                    (delegate* unmanaged[Cdecl]<void*, uint, void*, void*, void>)&OnSetProperty;
+                *(void**)((byte*)klass + BaseTransformLayout.GetPropertySlot) =
+                    (delegate* unmanaged[Cdecl]<void*, uint, void*, void*, void>)&OnGetProperty;
+                for (var i = 0; i < registration.Properties.Length; i++)
+                {
+                    InstallProperty(layout, klass, (uint)i + 1, registration.Properties[i]);
+                }
+            }
         }
         catch
         {
@@ -145,19 +197,104 @@ public abstract unsafe class GStreamerTransform : IDisposable
         Gst.gst_mini_object_unref(native);
     }
 
-    private static (GStreamerTransform Instance, Registration Of) InstanceOf(void* element)
+    private static void InstallProperty(BaseTransformLayout layout, void* klass, uint id, KeyValuePair<string, object> property)
     {
-        if (Instances.TryGetValue((nint)element, out var existing))
+        const int ReadWrite = 3;
+        Span<byte> nameScratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        Span<byte> textScratch = stackalloc byte[Utf8Scoped.StackThreshold];
+        using var name = new Utf8Scoped(property.Key, nameScratch);
+        using var text = new Utf8Scoped(property.Value as string ?? "", textScratch);
+        var spec = property.Value switch
         {
-            return existing;
+            bool b => layout.BooleanSpec(name.Pointer, name.Pointer, name.Pointer, b ? 1 : 0, ReadWrite),
+            int i => layout.IntSpec(name.Pointer, name.Pointer, name.Pointer, int.MinValue, int.MaxValue, i, ReadWrite),
+            double d => layout.DoubleSpec(name.Pointer, name.Pointer, name.Pointer, double.MinValue, double.MaxValue, d, ReadWrite),
+            _ => layout.StringSpec(name.Pointer, name.Pointer, name.Pointer, text.Pointer, ReadWrite),
+        };
+        layout.InstallProperty(klass, id, spec);
+    }
+
+    // Made by whichever comes first, a property or the first work; the instance only by the work, on the streaming thread.
+    private static ElementState StateOf(void* element)
+    {
+        lock (Elements)
+        {
+            if (!Elements.TryGetValue((nint)element, out var state))
+            {
+                // The class of an instance is its first field, and the type the first of the class.
+                Elements[(nint)element] = state = new ElementState(Types[**(nuint**)element]);
+                BaseTransformLayout.Require().WeakRef(element, &OnFinalized, null);
+            }
+
+            return state;
+        }
+    }
+
+    private static GStreamerTransform InstanceOf(void* element)
+    {
+        var state = StateOf(element);
+        var instance = state.Instance ??= state.Of.Create();
+        while (state.Changes.TryDequeue(out var change))
+        {
+            instance.SetProperty(change.Name, change.Value);
         }
 
-        // The class of an instance is its first field, and the type the first of the class.
-        var registration = Types[**(nuint**)element];
-        var entry = (registration.Create(), registration);
-        Instances[(nint)element] = entry;
-        BaseTransformLayout.Require().WeakRef(element, &OnFinalized, null);
-        return entry;
+        return instance;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnSetProperty(void* element, uint id, void* value, void* spec)
+    {
+        try
+        {
+            var state = StateOf(element);
+            var (name, fallback) = state.Of.Properties[id - 1];
+            object set = fallback switch
+            {
+                bool => Gst.g_value_get_boolean((byte*)value) != 0,
+                int => Gst.g_value_get_int((byte*)value),
+                double => Gst.g_value_get_double((byte*)value),
+                _ => Utf8.ToManagedOrEmpty(Gst.g_value_get_string((byte*)value)),
+            };
+            state.Values[id - 1] = set;
+            state.Changes.Enqueue((name, set));
+        }
+        catch (Exception ex)
+        {
+            Report(element, ex);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void OnGetProperty(void* element, uint id, void* value, void* spec)
+    {
+        try
+        {
+            switch (StateOf(element).Values[id - 1])
+            {
+                case bool b:
+                    Gst.g_value_set_boolean((byte*)value, b ? 1 : 0);
+                    break;
+                case int i:
+                    Gst.g_value_set_int((byte*)value, i);
+                    break;
+                case double d:
+                    Gst.g_value_set_double((byte*)value, d);
+                    break;
+                case string s:
+                    Span<byte> scratch = stackalloc byte[Utf8Scoped.StackThreshold];
+                    using (var text = new Utf8Scoped(s, scratch))
+                    {
+                        Gst.g_value_set_string((byte*)value, text.Pointer);
+                    }
+
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            Report(element, ex);
+        }
     }
 
     private static void Report(void* element, Exception exception)
@@ -177,7 +314,7 @@ public abstract unsafe class GStreamerTransform : IDisposable
     {
         try
         {
-            InstanceOf(element).Instance.SetCaps(GStreamerCaps.From(input));
+            InstanceOf(element).SetCaps(GStreamerCaps.From(input));
             return 1;
         }
         catch (Exception ex)
@@ -192,7 +329,7 @@ public abstract unsafe class GStreamerTransform : IDisposable
     {
         try
         {
-            var instance = InstanceOf(element).Instance;
+            var instance = InstanceOf(element);
             var map = stackalloc byte[GstLayout.MapInfoSize];
             new Span<byte>(map, GstLayout.MapInfoSize).Clear();
             if (Gst.gst_buffer_map(buffer, map, (int)(GstMapFlags.Read | GstMapFlags.Write)) == 0)
@@ -226,15 +363,15 @@ public abstract unsafe class GStreamerTransform : IDisposable
         try
         {
             // The element is gone: its pointer is only a key here.
-            if (Instances.TryRemove((nint)element, out var entry))
+            if (Elements.TryRemove((nint)element, out var state))
             {
                 try
                 {
-                    entry.Instance.Dispose();
+                    state.Instance?.Dispose();
                 }
                 catch (Exception ex)
                 {
-                    entry.Of.OnError?.Invoke(ex);
+                    state.Of.OnError?.Invoke(ex);
                 }
             }
         }
@@ -244,5 +381,18 @@ public abstract unsafe class GStreamerTransform : IDisposable
         }
     }
 
-    private sealed record Registration(string Name, string Caps, Func<GStreamerTransform> Create, Action<Exception>? OnError);
+    private sealed record Registration(
+        string Name, string Caps, Func<GStreamerTransform> Create, Action<Exception>? OnError,
+        KeyValuePair<string, object>[] Properties);
+
+    private sealed class ElementState(Registration of)
+    {
+        public Registration Of { get; } = of;
+
+        public GStreamerTransform? Instance { get; set; }
+
+        public object[] Values { get; } = [.. of.Properties.Select(p => p.Value)];
+
+        public ConcurrentQueue<(string Name, object Value)> Changes { get; } = new();
+    }
 }
