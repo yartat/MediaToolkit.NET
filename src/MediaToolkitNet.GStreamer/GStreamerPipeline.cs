@@ -369,6 +369,17 @@ public sealed unsafe class GStreamerPipeline : IDisposable
         EnsureAlive();
         gl.Share(_pipeline);
     }
+
+    /// <summary>
+    /// Makes the CUDA elements of this pipeline work in the application's context. Call it before <see cref="Play"/>.
+    /// </summary>
+    /// <param name="cuda">The shared context.</param>
+    public void UseCuda(GStreamerCudaContext cuda)
+    {
+        ArgumentNullException.ThrowIfNull(cuda);
+        EnsureAlive();
+        cuda.Share(_pipeline);
+    }
     /// <summary>
     /// Wraps the <c>appsink</c> the description named, for reading frames.
     /// </summary>

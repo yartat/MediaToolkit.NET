@@ -765,6 +765,12 @@ public static unsafe class Gst
     /// <summary><c>void gst_app_src_set_caps(GstAppSrc *, const GstCaps *)</c>; takes its own reference.</summary>
     public static delegate* unmanaged[Cdecl]<void*, void*, void> gst_app_src_set_caps;
 
+    /// <summary><c>GstCaps *gst_app_src_get_caps(GstAppSrc *)</c>; the caller releases them.</summary>
+    public static delegate* unmanaged[Cdecl]<void*, void*> gst_app_src_get_caps;
+
+    /// <summary><c>void gst_element_set_context(GstElement *, GstContext *)</c>; takes its own reference.</summary>
+    public static delegate* unmanaged[Cdecl]<void*, void*, void> gst_element_set_context;
+
     /// <summary><c>GstMessage *gst_bus_timed_pop(GstBus *, GstClockTime)</c>, any message type.</summary>
     public static delegate* unmanaged[Cdecl]<void*, ulong, void*> gst_bus_timed_pop;
 
@@ -1215,6 +1221,8 @@ public static unsafe class Gst
         gst_app_src_push_buffer = (delegate* unmanaged[Cdecl]<void*, void*, int>)App.GetExport(nameof(gst_app_src_push_buffer));
         gst_app_src_end_of_stream = (delegate* unmanaged[Cdecl]<void*, int>)App.GetExport(nameof(gst_app_src_end_of_stream));
         gst_app_src_set_caps = (delegate* unmanaged[Cdecl]<void*, void*, void>)App.GetExport(nameof(gst_app_src_set_caps));
+        gst_app_src_get_caps = (delegate* unmanaged[Cdecl]<void*, void*>)App.GetExport(nameof(gst_app_src_get_caps));
+        gst_element_set_context = (delegate* unmanaged[Cdecl]<void*, void*, void>)Core.GetExport(nameof(gst_element_set_context));
         gst_bus_timed_pop = (delegate* unmanaged[Cdecl]<void*, ulong, void*>)Core.GetExport(nameof(gst_bus_timed_pop));
         gst_message_parse_warning = (delegate* unmanaged[Cdecl]<void*, void**, byte**, void>)Core.GetExport(nameof(gst_message_parse_warning));
         gst_message_parse_info = (delegate* unmanaged[Cdecl]<void*, void**, byte**, void>)Core.GetExport(nameof(gst_message_parse_info));

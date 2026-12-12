@@ -320,7 +320,7 @@ public sealed unsafe class GStreamerSource : IDisposable
         ArgumentNullException.ThrowIfNull(gl);
         ArgumentOutOfRangeException.ThrowIfZero(texture);
         GstGl.EnsureLoaded();
-        var size = GlSize();
+        var size = DeviceSize("GLMemory");
 
         var info = stackalloc byte[GstGl.VideoInfoSize];
         GstGl.SetVideoInfo(info, GstGl.VideoFormatRgba, size.Width, size.Height);
@@ -341,16 +341,73 @@ public sealed unsafe class GStreamerSource : IDisposable
         return Submit(buffer, timestamp, duration);
     }
 
-    // The size the source declared, when what it declared is RGBA textures.
-    private (int Width, int Height) GlSize()
+    /// <summary>
+    /// Pushes device memory of the application's context without copying it. The source's caps must be
+    /// <c>video/x-raw(memory:CUDAMemory),format=RGBA</c> with the frame's size.
+    /// </summary>
+    /// <param name="cuda">The context the pipeline was given with <see cref="GStreamerPipeline.UseCuda"/>.</param>
+    /// <param name="devicePointer">
+    /// A <c>CUdeviceptr</c> of RGBA rows. Finish the work that writes it before the call, and neither change nor free it
+    /// before <paramref name="released"/>.
+    /// </param>
+    /// <param name="pitch">The bytes from one row to the next.</param>
+    /// <param name="timestamp">When it is presented.</param>
+    /// <param name="duration">How long it lasts, or null.</param>
+    /// <param name="released">Called once when nothing in the pipeline uses the memory any more.</param>
+    /// <returns>False when the pipeline takes no more data.</returns>
+    /// <exception cref="InvalidOperationException">The source's caps are not RGBA CUDAMemory.</exception>
+    /// <exception cref="NotSupportedException"><c>libgstcuda-1.0</c> or <c>libcuda</c> is not there.</exception>
+    public bool PushCudaMemory(
+        GStreamerCudaContext cuda, nint devicePointer, int pitch, TimeSpan timestamp, TimeSpan? duration = null,
+        Action? released = null)
     {
-        var caps = GstGl.SourceCaps(_element.Handle);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(cuda);
+        ArgumentNullException.ThrowIfNull((void*)devicePointer, nameof(devicePointer));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pitch);
+        GstCuda.EnsureLoaded();
+        var (width, height) = DeviceSize("CUDAMemory");
+        ArgumentOutOfRangeException.ThrowIfLessThan(pitch, width * 4);
+
+        var info = stackalloc byte[GstCuda.VideoInfoSize];
+        GstCuda.SetVideoInfo(info, GstCuda.VideoFormatRgba, width, height);
+        if (*(int*)(info + GstCuda.InfoStride) != width * 4 || *(nuint*)(info + GstCuda.InfoSize) != (nuint)(width * 4 * height))
+        {
+            throw new MediaToolkitNetException(GstConstants.BackendName, "GstVideoInfo is not laid out as expected", 0);
+        }
+
+        *(int*)(info + GstCuda.InfoStride) = pitch;
+        *(nuint*)(info + GstCuda.InfoSize) = (nuint)pitch * (nuint)height;
+        var (data, notify) = GstMemory.Notification(Reported(released));
+        var memory = GstCuda.AllocateWrapped(null, cuda.Context, null, info, devicePointer, (void*)data, (void*)notify);
+        if (memory is null)
+        {
+            throw new MediaToolkitNetException(GstConstants.BackendName, "the device memory could not be wrapped.", 0);
+        }
+
+        var buffer = Gst.gst_buffer_new();
+        Gst.gst_buffer_append_memory(buffer, memory);
+
+        // Elements map by the buffer's video meta; without one they take the rows to be packed as the caps imply.
+        var offsets = stackalloc nuint[4];
+        var strides = stackalloc int[4];
+        new Span<nuint>(offsets, 4).Clear();
+        new Span<int>(strides, 4).Clear();
+        strides[0] = pitch;
+        GstCuda.AddVideoMeta(buffer, 0, GstCuda.VideoFormatRgba, (uint)width, (uint)height, 1, offsets, strides);
+        return Submit(buffer, timestamp, duration);
+    }
+
+    // The size the source declared, when what it declared is RGBA in that kind of memory.
+    private (int Width, int Height) DeviceSize(string kind)
+    {
+        var caps = Gst.gst_app_src_get_caps(_element.Handle);
         if (caps is not null)
         {
             try
             {
                 var format = GstMediaFormat.From(caps);
-                if (format.Video is { PixelFormat: PixelFormat.Rgba32 } video && format.Caps.Contains("memory:GLMemory"))
+                if (format.Video is { PixelFormat: PixelFormat.Rgba32 } video && format.Caps.Contains($"memory:{kind}", StringComparison.Ordinal))
                 {
                     return (video.Width, video.Height);
                 }
@@ -361,7 +418,7 @@ public sealed unsafe class GStreamerSource : IDisposable
             }
         }
 
-        throw new InvalidOperationException("a texture needs the source's caps to be video/x-raw(memory:GLMemory),format=RGBA.");
+        throw new InvalidOperationException($"this needs the source's caps to be video/x-raw(memory:{kind}),format=RGBA.");
     }
     // What the caller's action throws is reported, since it runs where nothing could catch it.
     private Action? Reported(Action? released)

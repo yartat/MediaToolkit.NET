@@ -35,8 +35,6 @@ internal static unsafe class GstGl
     public static delegate* unmanaged[Cdecl]<byte*, int, void*> NewContext;
     public static delegate* unmanaged[Cdecl]<void*, void*> WritableStructure;
     public static delegate* unmanaged[Cdecl]<void*, byte*, byte*, void> SetStructureValue;
-    public static delegate* unmanaged[Cdecl]<void*, void*, void> SetElementContext;
-    public static delegate* unmanaged[Cdecl]<void*, void*> SourceCaps;
     public static delegate* unmanaged[Cdecl]<void*, int> IsGlMemory;
     public static delegate* unmanaged[Cdecl]<nuint> SyncMetaApi;
     public static delegate* unmanaged[Cdecl]<void*, nuint, void*> BufferMeta;
@@ -65,7 +63,6 @@ internal static unsafe class GstGl
             }
 
             var core = NativeModule.Load(GstConstants.BackendName, ["libgstreamer-1.0.so.0", "libgstreamer-1.0.so"]);
-            var app = NativeModule.Load(GstConstants.BackendName, ["libgstapp-1.0.so.0", "libgstapp-1.0.so"]);
             var video = NativeModule.Load(GstConstants.BackendName, ["libgstvideo-1.0.so.0", "libgstvideo-1.0.so"]);
 
             DisplayFromEgl = (delegate* unmanaged[Cdecl]<nint, void*>)gl.GetExport("gst_gl_display_egl_new_with_egl_display");
@@ -90,9 +87,7 @@ internal static unsafe class GstGl
             NewContext = (delegate* unmanaged[Cdecl]<byte*, int, void*>)core.GetExport("gst_context_new");
             WritableStructure = (delegate* unmanaged[Cdecl]<void*, void*>)core.GetExport("gst_context_writable_structure");
             SetStructureValue = (delegate* unmanaged[Cdecl]<void*, byte*, byte*, void>)core.GetExport("gst_structure_set_value");
-            SetElementContext = (delegate* unmanaged[Cdecl]<void*, void*, void>)core.GetExport("gst_element_set_context");
             BufferMeta = (delegate* unmanaged[Cdecl]<void*, nuint, void*>)core.GetExport("gst_buffer_get_meta");
-            SourceCaps = (delegate* unmanaged[Cdecl]<void*, void*>)app.GetExport("gst_app_src_get_caps");
             SetVideoInfo = (delegate* unmanaged[Cdecl]<void*, int, int, int, void>)video.GetExport("gst_video_info_set_format");
             _loaded = true;
         }

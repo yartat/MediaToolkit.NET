@@ -95,7 +95,7 @@ public sealed unsafe class GStreamerGlContext : IDisposable
         {
             var context = GstGl.NewContext(type, 1);
             GstGl.SetDisplay(context, _display);
-            GstGl.SetElementContext(pipeline, context);
+            Gst.gst_element_set_context(pipeline, context);
             Gst.gst_mini_object_unref(context);
         }
 
@@ -109,7 +109,7 @@ public sealed unsafe class GStreamerGlContext : IDisposable
             Gst.g_value_set_object(value, _wrapped);
             GstGl.SetStructureValue(GstGl.WritableStructure(context), field, value);
             Gst.g_value_unset(value);
-            GstGl.SetElementContext(pipeline, context);
+            Gst.gst_element_set_context(pipeline, context);
             Gst.gst_mini_object_unref(context);
         }
     }

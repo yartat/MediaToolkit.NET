@@ -144,7 +144,7 @@ public sealed unsafe class GStreamerSink : IDisposable
         ArgumentNullException.ThrowIfNull(handler);
         GstGl.EnsureLoaded();
 
-        var sample = Gst.gst_app_sink_try_pull_sample(_element.Handle, Nanoseconds(timeout));
+        var sample = PullInOneMemory(timeout, "GLMemory", out var buffer, out var video);
         if (sample is null)
         {
             return false;
@@ -152,20 +152,9 @@ public sealed unsafe class GStreamerSink : IDisposable
 
         try
         {
-            var caps = Gst.gst_sample_get_caps(sample);
-            var buffer = Gst.gst_sample_get_buffer(sample);
-            if (caps is null || buffer is null)
+            if (GstGl.IsGlMemory(Gst.gst_buffer_peek_memory(buffer, 0)) == 0)
             {
-                return false;
-            }
-
-            var format = GstMediaFormat.From(caps);
-            if (format.Video is not { PixelFormat: PixelFormat.Rgba32 } video
-                || Gst.gst_buffer_n_memory(buffer) != 1
-                || GstGl.IsGlMemory(Gst.gst_buffer_peek_memory(buffer, 0)) == 0)
-            {
-                throw new InvalidOperationException(
-                    $"the sink delivered {format.Caps}; a texture needs video/x-raw(memory:GLMemory),format=RGBA.");
+                throw WrongMemory("GLMemory");
             }
 
             var info = stackalloc byte[GstLayout.MapInfoSize];
@@ -186,10 +175,8 @@ public sealed unsafe class GStreamerSink : IDisposable
                     GstGl.WaitCpu(sync, gl.Shared);
                 }
 
-                var pts = GstLayout.PtsOfBuffer(buffer);
                 handler(new GStreamerGlTexture(
-                    **(uint**)(info + GstLayout.MapInfoData), video.Width, video.Height,
-                    pts == GstConstants.ClockTimeNone ? null : new TimeSpan((long)pts / GstConstants.NanosecondsPerTick)));
+                    **(uint**)(info + GstLayout.MapInfoData), video.Width, video.Height, PresentationTimeOf(buffer)));
                 return true;
             }
             finally
@@ -201,6 +188,115 @@ public sealed unsafe class GStreamerSink : IDisposable
         {
             Gst.gst_mini_object_unref(sample);
         }
+    }
+
+    /// <summary>
+    /// Takes the next video frame where it is in device memory, waiting up to <paramref name="timeout"/>. The sink's
+    /// caps must be <c>video/x-raw(memory:CUDAMemory),format=RGBA</c>.
+    /// </summary>
+    /// <param name="cuda">The context the pipeline was given with <see cref="GStreamerPipeline.UseCuda"/>.</param>
+    /// <param name="timeout">How long to wait for a sample; negative waits forever.</param>
+    /// <param name="handler">Receives the frame, whose memory is ready and stays until it returns.</param>
+    /// <returns>False on a timeout or at the end of the stream.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The sink does not deliver RGBA CUDAMemory, or the memory is of another CUDA context.
+    /// </exception>
+    public bool TryPullCudaFrame(GStreamerCudaContext cuda, TimeSpan timeout, Action<GStreamerCudaFrame> handler)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(cuda);
+        ArgumentNullException.ThrowIfNull(handler);
+        GstCuda.EnsureLoaded();
+
+        var sample = PullInOneMemory(timeout, "CUDAMemory", out var buffer, out var video);
+        if (sample is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var memory = (byte*)Gst.gst_buffer_peek_memory(buffer, 0);
+            if (GstCuda.IsCudaMemory(memory) == 0)
+            {
+                throw WrongMemory("CUDAMemory");
+            }
+
+            if (GstCuda.Handle(*(void**)(memory + GstCuda.MemoryContext)) != cuda.Handle)
+            {
+                throw new InvalidOperationException(
+                    "the memory belongs to another CUDA context; give the pipeline this one with UseCuda before Play.");
+            }
+
+            var layout = memory + GstCuda.MemoryInfo;
+            var pitch = *(int*)(layout + GstCuda.InfoStride);
+            if (*(int*)(layout + GstCuda.InfoWidth) != video.Width || pitch < video.Width * 4)
+            {
+                throw new MediaToolkitNetException(GstConstants.BackendName, "GstCudaMemory is not laid out as expected", 0);
+            }
+
+            var info = stackalloc byte[GstLayout.MapInfoSize];
+            new Span<byte>(info, GstLayout.MapInfoSize).Clear();
+            if (Gst.gst_buffer_map(buffer, info, (int)GstMapFlags.Read | GstCuda.MapCuda) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                // The map may start an upload, and the work runs on GStreamer's stream.
+                GstCuda.Sync(memory);
+                handler(new GStreamerCudaFrame(
+                    *(nint*)(info + GstLayout.MapInfoData), pitch, video.Width, video.Height, PresentationTimeOf(buffer)));
+                return true;
+            }
+            finally
+            {
+                Gst.gst_buffer_unmap(buffer, info);
+            }
+        }
+        finally
+        {
+            Gst.gst_mini_object_unref(sample);
+        }
+    }
+
+    // The next sample, when it is RGBA video in one memory of the caps' kind; null when there is none. The caller
+    // releases it.
+    private void* PullInOneMemory(TimeSpan timeout, string kind, out void* buffer, out VideoFormat video)
+    {
+        buffer = null;
+        video = default;
+        var sample = Gst.gst_app_sink_try_pull_sample(_element.Handle, Nanoseconds(timeout));
+        if (sample is null)
+        {
+            return null;
+        }
+
+        var caps = Gst.gst_sample_get_caps(sample);
+        buffer = Gst.gst_sample_get_buffer(sample);
+        if (caps is not null && buffer is not null)
+        {
+            var format = GstMediaFormat.From(caps);
+            if (format.Video is { PixelFormat: PixelFormat.Rgba32 } rgba && Gst.gst_buffer_n_memory(buffer) == 1
+                && format.Caps.Contains($"memory:{kind}", StringComparison.Ordinal))
+            {
+                video = rgba;
+                return sample;
+            }
+        }
+
+        Gst.gst_mini_object_unref(sample);
+        throw WrongMemory(kind);
+    }
+
+    private static InvalidOperationException WrongMemory(string kind) =>
+        new($"the sink does not deliver video/x-raw(memory:{kind}),format=RGBA.");
+
+    private static TimeSpan? PresentationTimeOf(void* buffer)
+    {
+        var pts = GstLayout.PtsOfBuffer(buffer);
+        return pts == GstConstants.ClockTimeNone ? null : new TimeSpan((long)pts / GstConstants.NanosecondsPerTick);
     }
     /// <summary>
     /// Takes the next sample as the bytes it is, encoded or raw, with its times and flags: how packets of an encoder or

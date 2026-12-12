@@ -442,8 +442,7 @@ sink.TryPullData(timeout, (in GStreamerData data) =>
 A sink keeps its last buffer (`enable-last-sample`), and `appsink` its first, until it stops, so not every buffer comes
 back while the pipeline runs.
 
-**OpenGL textures** pass between your EGL context and a pipeline without leaving the graphics device (`libgstgl-1.0`;
-CUDA memory is not exposed):
+**OpenGL textures** pass between your EGL context and a pipeline without leaving the graphics device (`libgstgl-1.0`):
 
 ```csharp
 using var gl = GStreamerGlContext.FromCurrentEgl(eglDisplay);   // your context, current on this thread
@@ -454,6 +453,18 @@ sink.TryPullGlTexture(gl, timeout, frame => Draw(frame.Id, frame.Width, frame.He
 ```
 
 Both ends carry `video/x-raw(memory:GLMemory),format=RGBA` caps; `PushGlTexture` also wants `texture-target=2D`.
+
+**CUDA memory** does the same in your CUDA context (`libgstcuda-1.0` and the `nvcodec` plug-in):
+
+```csharp
+using var cuda = GStreamerCudaContext.FromCurrent();             // your CUcontext, current on this thread
+pipeline.UseCuda(cuda);                                          // before Play
+
+source.PushCudaMemory(cuda, devicePointer, pitch, timestamp, released: () => pool.Return(devicePointer));
+sink.TryPullCudaFrame(cuda, timeout, frame => Infer(frame.DevicePointer, frame.Pitch, frame.Width, frame.Height));
+```
+
+The caps are `video/x-raw(memory:CUDAMemory),format=RGBA`; `cudaconvert` makes them from the NV12 of `nvh264dec`.
 
 An **element can be written in .NET**. Registered once, it is used by name like any other, in a parsed description too.
 The simplest is a transform, which changes buffers where they are or drops them:
