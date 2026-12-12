@@ -242,6 +242,38 @@ public unsafe class GStreamerProcessingTests
     }
 
     [GStreamerOnlyFact]
+    public void AFallbackSourceTakesOverWhileTheMainOneIsSilent()
+    {
+        using var pipeline = GStreamerPipeline.Parse(
+            "input-selector name=select ! appsink name=sink " +
+            "videotestsrc is-live=true pattern=white ! video/x-raw,format=BGRA,width=16,height=16 ! valve name=gate ! select.sink_0 " +
+            "videotestsrc is-live=true pattern=black ! video/x-raw,format=BGRA,width=16,height=16 ! select.sink_1");
+        var selector = pipeline.FindElement("select")!;
+        var gate = pipeline.FindElement("gate")!;
+        var sink = pipeline.GetSink("sink");
+        sink.DropWhenFull(true, 1);
+        var missing = () => new GStreamerFallback(selector, "sink_0", "sink_9", TimeSpan.FromSeconds(1));
+        missing.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("sink_9");
+        using var fallback = new GStreamerFallback(selector, "sink_0", "sink_1", TimeSpan.FromMilliseconds(500));
+        pipeline.Play();
+
+        byte Next()
+        {
+            byte level = 0;
+            sink.TryPullVideo(TimeSpan.FromSeconds(3), (in VideoFrame f) => level = f.GetPlane(0)[0]).Should().BeTrue();
+            return level;
+        }
+
+        SpinWait.SpinUntil(() => Next() > 200, TimeSpan.FromSeconds(3)).Should().BeTrue("the main source plays first");
+        gate.SetValue("drop", true);
+        SpinWait.SpinUntil(() => Next() < 30, TimeSpan.FromSeconds(3)).Should().BeTrue("the fallback takes over");
+        fallback.IsOnFallback.Should().BeTrue();
+        gate.SetValue("drop", false);
+        SpinWait.SpinUntil(() => Next() > 200, TimeSpan.FromSeconds(3)).Should().BeTrue("the main source comes back");
+        fallback.IsOnFallback.Should().BeFalse();
+    }
+
+    [GStreamerOnlyFact]
     public void ThePreRecordGateStartsWithTheLastSecondFromAKeyFrame()
     {
         using var pipeline = GStreamerPipeline.Parse(

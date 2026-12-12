@@ -350,6 +350,10 @@ pipeline.Play();
 gate.Open();                                               // something happened: the last 5 s come out first
 ```
 
+`new GStreamerFallback(selector, "sink_0", "sink_1", TimeSpan.FromSeconds(2))` switches the selector to `sink_1` while
+`sink_0` delivers nothing for two seconds, and back when it does. Only silence is noticed: a source that fails or ends
+still fails or ends the pipeline. Dispose it before the pipeline.
+
 `GStreamerDeviceMonitor` lists the microphones, outputs and cameras GStreamer's providers know, says when one comes or
 goes, and makes the element for it; a **stream collection** message lists the streams of a source:
 

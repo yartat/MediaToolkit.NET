@@ -58,7 +58,7 @@ Out of scope here, because they implement shared interfaces: `GStreamerPlayer`, 
 | 31 | Property animation: fades, transitions (`GstController`) | Done | `Animate`, `AnimatePad`, `ClearAnimation` |
 | 32 | Branches at run time: record while previewing (`tee`, `valve`) | Done | By hand with the calls of row 5; no wrapper class |
 | 33 | Pre-event recording buffer | Done | `GStreamerPreRecordGate`; tried with VP8, opens once |
-| 34 | Source switching (`input-selector`, fallback source) | Partial | `SetActivePad`; no fallback source |
+| 34 | Source switching (`input-selector`, fallback source) | Done | `SetActivePad`, `GStreamerFallback`; the fallback covers a silent source, not a failed or ended one |
 | 35 | RTSP server (`gst-rtsp-server`) | Done | `GStreamerRtspServer`; no authentication or TLS |
 | 36 | WebRTC (`webrtcbin`, WHIP, WHEP) | Done | `GStreamerWebRtcPeer`; not tried with a browser or media server; no TURN or data channels |
 | 37 | Network statistics (SRT, RTP, RTSP) | Partial | `GetValue("stats")` and `Emit`; `multiudpsink` and `srtsrc` tried, RTP and RTSP not |
