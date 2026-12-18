@@ -126,7 +126,7 @@ public sealed unsafe class DirectShowPin : IDisposable
 
             try
             {
-                while (DsNative.EnumeratorNext(enumerator, out var item) == HResult.Ok && item is not null)
+                while (DsNative.NextMediaType(enumerator, out var item) == HResult.Ok && item is not null)
                 {
                     var native = (AmMediaType*)item;
                     try

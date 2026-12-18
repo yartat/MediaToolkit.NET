@@ -281,10 +281,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
 
         using var factory = Ole32.CreateInstance(MediaEngine.ClassFactoryClsid, MediaEngine.IidClassFactory);
         void* engine;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint, void*, void**, int>)Com.Slot(factory.Pointer, MediaEngine.FactoryCreateInstance))(
-                factory.Pointer, 0, attributes, &engine),
-            "IMFMediaEngineClassFactory::CreateInstance");
+        using (var classFactory = ComRef<IMFMediaEngineClassFactory>.Borrow(factory.Pointer))
+        {
+            HResult.ThrowIfFailed(classFactory.Value.CreateInstance(0, attributes, &engine), "IMFMediaEngineClassFactory::CreateInstance");
+        }
+
         _engine = new ComPtr(engine);
         _media = ComRef<IMFMediaEngine>.Borrow(engine).Value;
     }

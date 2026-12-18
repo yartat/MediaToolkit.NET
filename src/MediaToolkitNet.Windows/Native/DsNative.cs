@@ -1,4 +1,4 @@
-﻿#region Copyright
+#region Copyright
 // Copyright (c) 2026 Yaroslav V Tatarenko.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
@@ -10,237 +10,162 @@ using MediaToolkitNet.Interop.Com;
 namespace MediaToolkitNet.Windows.Native;
 
 /// <summary>
-/// Vtable wrappers for the DirectShow interfaces.
+/// The DirectShow interfaces, called through the declarations in <c>DsInterfaces.cs</c>.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Every slot constant below carries the inheritance chain that produced it.
-/// A wrong number does not raise anything: it calls the neighbouring method with
-/// the arguments of the intended one, so the count is written down rather than
-/// remembered.
-/// </para>
-/// <para>
-/// DirectShow inherits deeply. <c>IMediaControl</c> and <c>IMediaEvent</c> are
-/// dual interfaces, so four <c>IDispatch</c> methods sit between
-/// <c>IUnknown</c> and their own; <c>IBaseFilter</c> arrives through
-/// <c>IMediaFilter : IPersist</c>, which adds seven.
-/// </para>
+/// Each method takes the raw interface pointer and wraps it for the length of the call, so the callers keep their pointers and
+/// their own references. The wrapper is a unique one, released when the call ends. An enumerator has one method for each kind,
+/// because <c>IEnumPins</c>, <c>IEnumFilters</c> and <c>IEnumMediaTypes</c> are asked for by their own IIDs.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public static unsafe class DsNative
+internal static unsafe class DsNative
 {
-    // IFilterGraph : IUnknown            -> own methods start at 3
-    private const int FilterGraphAddFilter = 3;
-    private const int FilterGraphRemoveFilter = 4;
-    private const int FilterGraphEnumFilters = 5;
-    private const int FilterGraphFindFilterByName = 6;
-    private const int FilterGraphConnectDirect = 7;
-    private const int FilterGraphReconnect = 8;
-    private const int FilterGraphDisconnect = 9;
-    private const int FilterGraphSetDefaultSyncSource = 10;
-
-    // IGraphBuilder : IFilterGraph       -> 3 + 8 = 11
-    private const int GraphBuilderConnect = 11;
-    private const int GraphBuilderRender = 12;
-    private const int GraphBuilderRenderFile = 13;
-    private const int GraphBuilderAddSourceFilter = 14;
-    private const int GraphBuilderSetLogFile = 15;
-    private const int GraphBuilderAbort = 16;
-    private const int GraphBuilderShouldOperationContinue = 17;
-
-    // IFilterGraph2 : IGraphBuilder      -> 11 + 7 = 18
-    private const int FilterGraph2AddSourceFilterForMoniker = 18;
-    private const int FilterGraph2ReconnectEx = 19;
-    private const int FilterGraph2RenderEx = 20;
-
-    // IMediaControl : IDispatch : IUnknown -> 3 + 4 = 7
-    private const int MediaControlRun = 7;
-    private const int MediaControlPause = 8;
-    private const int MediaControlStop = 9;
-    private const int MediaControlGetState = 10;
-    private const int MediaControlStopWhenReady = 15;
-
-    // IMediaEvent : IDispatch : IUnknown -> 3 + 4 = 7
-    private const int MediaEventGetEventHandle = 7;
-    private const int MediaEventGetEvent = 8;
-    private const int MediaEventWaitForCompletion = 9;
-    private const int MediaEventFreeEventParams = 12;
-
-    // IMediaSeeking : IUnknown           -> own methods start at 3
-    private const int MediaSeekingGetCapabilities = 3;
-    private const int MediaSeekingIsFormatSupported = 5;
-    private const int MediaSeekingSetTimeFormat = 9;
-    private const int MediaSeekingGetDuration = 10;
-    private const int MediaSeekingGetCurrentPosition = 12;
-    private const int MediaSeekingSetPositions = 14;
-    private const int MediaSeekingSetRate = 17;
-    private const int MediaSeekingGetRate = 18;
-
-    // IBaseFilter : IMediaFilter : IPersist : IUnknown
-    //   IPersist adds GetClassID (3); IMediaFilter adds six (4..9) -> own start at 10
-    private const int PersistGetClassId = 3;
-    private const int MediaFilterStop = 4;
-    private const int MediaFilterPause = 5;
-    private const int MediaFilterRun = 6;
-    private const int MediaFilterGetState = 7;
-    private const int BaseFilterEnumPins = 10;
-    private const int BaseFilterFindPin = 11;
-    private const int BaseFilterQueryFilterInfo = 12;
-    private const int BaseFilterJoinFilterGraph = 13;
-    private const int BaseFilterQueryVendorInfo = 14;
-
-    // IPin : IUnknown                    -> own methods start at 3
-    private const int PinConnect = 3;
-    private const int PinReceiveConnection = 4;
-    private const int PinDisconnect = 5;
-    private const int PinConnectedTo = 6;
-    private const int PinConnectionMediaType = 7;
-    private const int PinQueryPinInfo = 8;
-    private const int PinQueryDirection = 9;
-    private const int PinQueryId = 10;
-    private const int PinQueryAccept = 11;
-    private const int PinEnumMediaTypes = 12;
-
-    // IEnumPins / IEnumFilters / IEnumMediaTypes : IUnknown -> Next at 3
-    private const int EnumNext = 3;
-    private const int EnumReset = 5;
-
-    // IFileSourceFilter / IFileSinkFilter : IUnknown -> own methods start at 3
-    private const int FileSourceLoad = 3;
-    private const int FileSourceGetCurFile = 4;
-    private const int FileSinkSetFileName = 3;
-
-    // ICaptureGraphBuilder2 : IUnknown   -> own methods start at 3
-    private const int CaptureBuilderSetFiltergraph = 3;
-    private const int CaptureBuilderSetOutputFileName = 5;
-    private const int CaptureBuilderFindInterface = 6;
-    private const int CaptureBuilderRenderStream = 7;
-
-    // ISampleGrabber : IUnknown          -> own methods start at 3
-    private const int SampleGrabberSetOneShot = 3;
-    private const int SampleGrabberSetMediaType = 4;
-    private const int SampleGrabberGetConnectedMediaType = 5;
-    private const int SampleGrabberSetBufferSamples = 6;
-    private const int SampleGrabberGetCurrentBuffer = 7;
-    private const int SampleGrabberSetCallback = 9;
-
-    // IMediaSample : IUnknown            -> own methods start at 3
-    private const int MediaSampleGetPointer = 3;
-    private const int MediaSampleGetSize = 4;
-    private const int MediaSampleGetTime = 5;
-    private const int MediaSampleGetActualDataLength = 11;
-    private const int MediaSampleGetMediaType = 13;
+    private static ComRef<T> Wrap<T>(void* self)
+        where T : class => ComRef<T>.Borrow(self);
 
     // ------------------------------------------------------------ IFilterGraph
 
     /// <summary>IFilterGraph::AddFilter.</summary>
     public static int AddFilter(void* graph, void* filter, string? name)
     {
+        using var builder = Wrap<IGraphBuilder>(graph);
         fixed (char* pName = name)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void*, char*, int>)
-                Com.Slot(graph, FilterGraphAddFilter))(graph, filter, pName);
+            return builder.Value.AddFilter(filter, pName);
         }
     }
 
     /// <summary>IFilterGraph::RemoveFilter.</summary>
-    public static int RemoveFilter(void* graph, void* filter) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(graph, FilterGraphRemoveFilter))(graph, filter);
+    public static int RemoveFilter(void* graph, void* filter)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.RemoveFilter(filter);
+    }
 
     /// <summary>IFilterGraph::EnumFilters.</summary>
     public static int EnumFilters(void* graph, out void* enumerator)
     {
+        using var builder = Wrap<IGraphBuilder>(graph);
         fixed (void** p = &enumerator)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(graph, FilterGraphEnumFilters))(graph, p);
+            return builder.Value.EnumFilters(p);
         }
     }
 
     /// <summary>IFilterGraph::FindFilterByName.</summary>
     public static int FindFilterByName(void* graph, string name, out void* filter)
     {
+        using var builder = Wrap<IGraphBuilder>(graph);
         fixed (char* pName = name)
         fixed (void** p = &filter)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, void**, int>)
-                Com.Slot(graph, FilterGraphFindFilterByName))(graph, pName, p);
+            return builder.Value.FindFilterByName(pName, p);
         }
     }
 
     /// <summary>IFilterGraph::ConnectDirect, which refuses to insert intermediate filters.</summary>
-    public static int ConnectDirect(void* graph, void* output, void* input, AmMediaType* mediaType) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, void*, AmMediaType*, int>)
-            Com.Slot(graph, FilterGraphConnectDirect))(graph, output, input, mediaType);
+    public static int ConnectDirect(void* graph, void* output, void* input, AmMediaType* mediaType)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.ConnectDirect(output, input, mediaType);
+    }
 
     /// <summary>IFilterGraph::Disconnect. Call it on both pins of a connection.</summary>
-    public static int Disconnect(void* graph, void* pin) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(graph, FilterGraphDisconnect))(graph, pin);
+    public static int Disconnect(void* graph, void* pin)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.Disconnect(pin);
+    }
 
     /// <summary>IFilterGraph::SetDefaultSyncSource.</summary>
-    public static int SetDefaultSyncSource(void* graph) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(graph, FilterGraphSetDefaultSyncSource))(graph);
+    public static int SetDefaultSyncSource(void* graph)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.SetDefaultSyncSource();
+    }
 
     // ----------------------------------------------------------- IGraphBuilder
 
     /// <summary>IGraphBuilder::Connect, the intelligent connect that may add filters.</summary>
-    public static int Connect(void* graph, void* output, void* input) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, void*, int>)Com.Slot(graph, GraphBuilderConnect))(graph, output, input);
+    public static int Connect(void* graph, void* output, void* input)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.Connect(output, input);
+    }
 
     /// <summary>IGraphBuilder::Render, which builds everything downstream of a pin.</summary>
-    public static int Render(void* graph, void* outputPin) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(graph, GraphBuilderRender))(graph, outputPin);
+    public static int Render(void* graph, void* outputPin)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.Render(outputPin);
+    }
 
     /// <summary>IGraphBuilder::RenderFile.</summary>
     public static int RenderFile(void* graph, string file)
     {
+        using var builder = Wrap<IGraphBuilder>(graph);
         fixed (char* pFile = file)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, char*, int>)
-                Com.Slot(graph, GraphBuilderRenderFile))(graph, pFile, null);
+            return builder.Value.RenderFile(pFile, null);
         }
     }
 
     /// <summary>IGraphBuilder::AddSourceFilter.</summary>
     public static int AddSourceFilter(void* graph, string file, string? name, out void* filter)
     {
+        using var builder = Wrap<IGraphBuilder>(graph);
         fixed (char* pFile = file)
         fixed (char* pName = name)
         fixed (void** p = &filter)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, char*, void**, int>)
-                Com.Slot(graph, GraphBuilderAddSourceFilter))(graph, pFile, pName, p);
+            return builder.Value.AddSourceFilter(pFile, pName, p);
         }
     }
 
     /// <summary>IGraphBuilder::Abort, which asks a long render to give up.</summary>
-    public static int Abort(void* graph) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(graph, GraphBuilderAbort))(graph);
+    public static int Abort(void* graph)
+    {
+        using var builder = Wrap<IGraphBuilder>(graph);
+        return builder.Value.Abort();
+    }
 
     // ---------------------------------------------------------- IMediaControl
 
     /// <summary>IMediaControl::Run.</summary>
-    public static int Run(void* control) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(control, MediaControlRun))(control);
+    public static int Run(void* control)
+    {
+        using var media = Wrap<IMediaControl>(control);
+        return media.Value.Run();
+    }
 
     /// <summary>IMediaControl::Pause.</summary>
-    public static int Pause(void* control) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(control, MediaControlPause))(control);
+    public static int Pause(void* control)
+    {
+        using var media = Wrap<IMediaControl>(control);
+        return media.Value.Pause();
+    }
 
     /// <summary>IMediaControl::Stop.</summary>
-    public static int Stop(void* control) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(control, MediaControlStop))(control);
+    public static int Stop(void* control)
+    {
+        using var media = Wrap<IMediaControl>(control);
+        return media.Value.Stop();
+    }
 
     /// <summary>IMediaControl::StopWhenReady, which flushes before stopping.</summary>
-    public static int StopWhenReady(void* control) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(control, MediaControlStopWhenReady))(control);
+    public static int StopWhenReady(void* control)
+    {
+        using var media = Wrap<IMediaControl>(control);
+        return media.Value.StopWhenReady();
+    }
 
     /// <summary>IMediaControl::GetState. The state is an OAFilterState, a long.</summary>
     public static int GetState(void* control, int timeoutMs, out int state)
     {
+        using var media = Wrap<IMediaControl>(control);
         fixed (int* p = &state)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, int, int*, int>)
-                Com.Slot(control, MediaControlGetState))(control, timeoutMs, p);
+            return media.Value.GetState(timeoutMs, p);
         }
     }
 
@@ -249,103 +174,109 @@ public static unsafe class DsNative
     /// <summary>IMediaEvent::GetEvent.</summary>
     public static int GetEvent(void* mediaEvent, out int code, out nint param1, out nint param2, int timeoutMs)
     {
+        using var events = Wrap<IMediaEvent>(mediaEvent);
         fixed (int* pCode = &code)
         fixed (nint* p1 = &param1)
         fixed (nint* p2 = &param2)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, int*, nint*, nint*, int, int>)
-                Com.Slot(mediaEvent, MediaEventGetEvent))(mediaEvent, pCode, p1, p2, timeoutMs);
+            return events.Value.GetEvent(pCode, p1, p2, timeoutMs);
         }
     }
 
     /// <summary>IMediaEvent::WaitForCompletion.</summary>
     public static int WaitForCompletion(void* mediaEvent, int timeoutMs, out int eventCode)
     {
+        using var events = Wrap<IMediaEvent>(mediaEvent);
         fixed (int* p = &eventCode)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, int, int*, int>)
-                Com.Slot(mediaEvent, MediaEventWaitForCompletion))(mediaEvent, timeoutMs, p);
+            return events.Value.WaitForCompletion(timeoutMs, p);
         }
     }
 
     /// <summary>IMediaEvent::FreeEventParams. Every event taken from GetEvent must be freed.</summary>
-    public static int FreeEventParams(void* mediaEvent, int code, nint param1, nint param2) =>
-        ((delegate* unmanaged[Stdcall]<void*, int, nint, nint, int>)
-            Com.Slot(mediaEvent, MediaEventFreeEventParams))(mediaEvent, code, param1, param2);
+    public static int FreeEventParams(void* mediaEvent, int code, nint param1, nint param2)
+    {
+        using var events = Wrap<IMediaEvent>(mediaEvent);
+        return events.Value.FreeEventParams(code, param1, param2);
+    }
 
     // ---------------------------------------------------------- IMediaSeeking
 
     /// <summary>IMediaSeeking::GetCapabilities.</summary>
     public static int GetSeekingCapabilities(void* seeking, out uint capabilities)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (uint* p = &capabilities)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)
-                Com.Slot(seeking, MediaSeekingGetCapabilities))(seeking, p);
+            return media.Value.GetCapabilities(p);
         }
     }
 
     /// <summary>IMediaSeeking::IsFormatSupported.</summary>
     public static int IsFormatSupported(void* seeking, in Guid format)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (Guid* p = &format)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, int>)
-                Com.Slot(seeking, MediaSeekingIsFormatSupported))(seeking, p);
+            return media.Value.IsFormatSupported(p);
         }
     }
 
     /// <summary>IMediaSeeking::SetTimeFormat.</summary>
     public static int SetTimeFormat(void* seeking, in Guid format)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (Guid* p = &format)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, int>)
-                Com.Slot(seeking, MediaSeekingSetTimeFormat))(seeking, p);
+            return media.Value.SetTimeFormat(p);
         }
     }
 
     /// <summary>IMediaSeeking::GetDuration, in 100-nanosecond units.</summary>
     public static int GetDuration(void* seeking, out long duration)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (long* p = &duration)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, int>)
-                Com.Slot(seeking, MediaSeekingGetDuration))(seeking, p);
+            return media.Value.GetDuration(p);
         }
     }
 
     /// <summary>IMediaSeeking::GetCurrentPosition, in 100-nanosecond units.</summary>
     public static int GetCurrentPosition(void* seeking, out long position)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (long* p = &position)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, int>)
-                Com.Slot(seeking, MediaSeekingGetCurrentPosition))(seeking, p);
+            return media.Value.GetCurrentPosition(p);
         }
     }
 
     /// <summary>IMediaSeeking::SetPositions.</summary>
     public static int SetPositions(void* seeking, ref long current, uint currentFlags, ref long stop, uint stopFlags)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (long* pCurrent = &current)
         fixed (long* pStop = &stop)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, uint, long*, uint, int>)
-                Com.Slot(seeking, MediaSeekingSetPositions))(seeking, pCurrent, currentFlags, pStop, stopFlags);
+            return media.Value.SetPositions(pCurrent, currentFlags, pStop, stopFlags);
         }
     }
 
     /// <summary>IMediaSeeking::SetRate, where 1.0 is normal speed.</summary>
-    public static int SetRate(void* seeking, double rate) =>
-        ((delegate* unmanaged[Stdcall]<void*, double, int>)Com.Slot(seeking, MediaSeekingSetRate))(seeking, rate);
+    public static int SetRate(void* seeking, double rate)
+    {
+        using var media = Wrap<IMediaSeeking>(seeking);
+        return media.Value.SetRate(rate);
+    }
 
     /// <summary>IMediaSeeking::GetRate.</summary>
     public static int GetRate(void* seeking, out double rate)
     {
+        using var media = Wrap<IMediaSeeking>(seeking);
         fixed (double* p = &rate)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, double*, int>)Com.Slot(seeking, MediaSeekingGetRate))(seeking, p);
+            return media.Value.GetRate(p);
         }
     }
 
@@ -354,51 +285,62 @@ public static unsafe class DsNative
     /// <summary>IPersist::GetClassID, which every filter implements.</summary>
     public static int GetClassId(void* filter, out Guid classId)
     {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
         fixed (Guid* p = &classId)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, int>)Com.Slot(filter, PersistGetClassId))(filter, p);
+            return baseFilter.Value.GetClassID(p);
         }
     }
 
     /// <summary>IMediaFilter::Stop, on a single filter rather than the graph.</summary>
-    public static int StopFilter(void* filter) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(filter, MediaFilterStop))(filter);
+    public static int StopFilter(void* filter)
+    {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
+        return baseFilter.Value.Stop();
+    }
 
     /// <summary>IMediaFilter::Pause, on a single filter.</summary>
-    public static int PauseFilter(void* filter) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(filter, MediaFilterPause))(filter);
+    public static int PauseFilter(void* filter)
+    {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
+        return baseFilter.Value.Pause();
+    }
 
     /// <summary>IMediaFilter::Run, on a single filter.</summary>
-    public static int RunFilter(void* filter, long start) =>
-        ((delegate* unmanaged[Stdcall]<void*, long, int>)Com.Slot(filter, MediaFilterRun))(filter, start);
+    public static int RunFilter(void* filter, long start)
+    {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
+        return baseFilter.Value.Run(start);
+    }
 
     /// <summary>IMediaFilter::GetState.</summary>
     public static int GetFilterState(void* filter, uint timeoutMs, out FilterState state)
     {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
         fixed (FilterState* p = &state)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, FilterState*, int>)
-                Com.Slot(filter, MediaFilterGetState))(filter, timeoutMs, p);
+            return baseFilter.Value.GetState(timeoutMs, p);
         }
     }
 
     /// <summary>IBaseFilter::EnumPins.</summary>
     public static int EnumPins(void* filter, out void* enumerator)
     {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
         fixed (void** p = &enumerator)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(filter, BaseFilterEnumPins))(filter, p);
+            return baseFilter.Value.EnumPins(p);
         }
     }
 
     /// <summary>IBaseFilter::FindPin, by the pin's identifier rather than its name.</summary>
     public static int FindPin(void* filter, string id, out void* pin)
     {
+        using var baseFilter = Wrap<IBaseFilter>(filter);
         fixed (char* pId = id)
         fixed (void** p = &pin)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, void**, int>)
-                Com.Slot(filter, BaseFilterFindPin))(filter, pId, p);
+            return baseFilter.Value.FindPin(pId, p);
         }
     }
 
@@ -408,10 +350,10 @@ public static unsafe class DsNative
         // Zeroed first: on failure the callee may not write, and the caller
         // releases the Graph pointer out of this struct.
         info = default;
+        using var baseFilter = Wrap<IBaseFilter>(filter);
         fixed (FilterInfo* p = &info)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, FilterInfo*, int>)
-                Com.Slot(filter, BaseFilterQueryFilterInfo))(filter, p);
+            return baseFilter.Value.QueryFilterInfo(p);
         }
     }
 
@@ -419,8 +361,12 @@ public static unsafe class DsNative
     public static string? QueryVendorInfo(void* filter)
     {
         char* text;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, char**, int>)
-            Com.Slot(filter, BaseFilterQueryVendorInfo))(filter, &text);
+        int hr;
+        using (var baseFilter = Wrap<IBaseFilter>(filter))
+        {
+            hr = baseFilter.Value.QueryVendorInfo(&text);
+        }
+
         if (HResult.Failed(hr) || text is null)
         {
             return null;
@@ -439,20 +385,26 @@ public static unsafe class DsNative
     // ------------------------------------------------------------------- IPin
 
     /// <summary>IPin::Connect, negotiating a media type.</summary>
-    public static int ConnectPin(void* output, void* input, AmMediaType* mediaType) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, AmMediaType*, int>)
-            Com.Slot(output, PinConnect))(output, input, mediaType);
+    public static int ConnectPin(void* output, void* input, AmMediaType* mediaType)
+    {
+        using var pin = Wrap<IPin>(output);
+        return pin.Value.Connect(input, mediaType);
+    }
 
     /// <summary>IPin::Disconnect.</summary>
-    public static int DisconnectPin(void* pin) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(pin, PinDisconnect))(pin);
+    public static int DisconnectPin(void* pin)
+    {
+        using var wrapped = Wrap<IPin>(pin);
+        return wrapped.Value.Disconnect();
+    }
 
     /// <summary>IPin::ConnectedTo. Returns VFW_E_NOT_CONNECTED when the pin is free.</summary>
     public static int ConnectedTo(void* pin, out void* other)
     {
+        using var wrapped = Wrap<IPin>(pin);
         fixed (void** p = &other)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(pin, PinConnectedTo))(pin, p);
+            return wrapped.Value.ConnectedTo(p);
         }
     }
 
@@ -460,10 +412,10 @@ public static unsafe class DsNative
     public static int ConnectionMediaType(void* pin, out AmMediaType mediaType)
     {
         mediaType = default;
+        using var wrapped = Wrap<IPin>(pin);
         fixed (AmMediaType* p = &mediaType)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, AmMediaType*, int>)
-                Com.Slot(pin, PinConnectionMediaType))(pin, p);
+            return wrapped.Value.ConnectionMediaType(p);
         }
     }
 
@@ -471,19 +423,20 @@ public static unsafe class DsNative
     public static int QueryPinInfo(void* pin, out PinInfo info)
     {
         info = default;
+        using var wrapped = Wrap<IPin>(pin);
         fixed (PinInfo* p = &info)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, PinInfo*, int>)Com.Slot(pin, PinQueryPinInfo))(pin, p);
+            return wrapped.Value.QueryPinInfo(p);
         }
     }
 
     /// <summary>IPin::QueryDirection.</summary>
     public static int QueryDirection(void* pin, out PinDirection direction)
     {
+        using var wrapped = Wrap<IPin>(pin);
         fixed (PinDirection* p = &direction)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, PinDirection*, int>)
-                Com.Slot(pin, PinQueryDirection))(pin, p);
+            return wrapped.Value.QueryDirection(p);
         }
     }
 
@@ -491,7 +444,12 @@ public static unsafe class DsNative
     public static string? QueryId(void* pin)
     {
         char* text;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, char**, int>)Com.Slot(pin, PinQueryId))(pin, &text);
+        int hr;
+        using (var wrapped = Wrap<IPin>(pin))
+        {
+            hr = wrapped.Value.QueryId(&text);
+        }
+
         if (HResult.Failed(hr) || text is null)
         {
             return null;
@@ -510,38 +468,57 @@ public static unsafe class DsNative
     /// <summary>IPin::EnumMediaTypes.</summary>
     public static int EnumMediaTypes(void* pin, out void* enumerator)
     {
+        using var wrapped = Wrap<IPin>(pin);
         fixed (void** p = &enumerator)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(pin, PinEnumMediaTypes))(pin, p);
+            return wrapped.Value.EnumMediaTypes(p);
         }
     }
 
     // ----------------------------------------------------------- enumerators
 
-    /// <summary>IEnumPins::Next / IEnumFilters::Next / IEnumMediaTypes::Next, one item at a time.</summary>
-    public static int EnumeratorNext(void* enumerator, out void* item)
+    /// <summary>IEnumPins::Next, one pin at a time.</summary>
+    public static int NextPin(void* enumerator, out void* item)
     {
         uint fetched;
+        using var wrapped = Wrap<IEnumPins>(enumerator);
         fixed (void** p = &item)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, void**, uint*, int>)
-                Com.Slot(enumerator, EnumNext))(enumerator, 1, p, &fetched);
+            return wrapped.Value.Next(1, p, &fetched);
         }
     }
 
-    /// <summary>Resets an enumerator to its first item.</summary>
-    public static int EnumeratorReset(void* enumerator) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(enumerator, EnumReset))(enumerator);
+    /// <summary>IEnumFilters::Next, one filter at a time.</summary>
+    public static int NextFilter(void* enumerator, out void* item)
+    {
+        uint fetched;
+        using var wrapped = Wrap<IEnumFilters>(enumerator);
+        fixed (void** p = &item)
+        {
+            return wrapped.Value.Next(1, p, &fetched);
+        }
+    }
+
+    /// <summary>IEnumMediaTypes::Next, one media type at a time.</summary>
+    public static int NextMediaType(void* enumerator, out void* item)
+    {
+        uint fetched;
+        using var wrapped = Wrap<IEnumMediaTypes>(enumerator);
+        fixed (void** p = &item)
+        {
+            return wrapped.Value.Next(1, p, &fetched);
+        }
+    }
 
     // ----------------------------------------------------- file source / sink
 
     /// <summary>IFileSourceFilter::Load.</summary>
     public static int LoadFile(void* fileSource, string path, AmMediaType* mediaType)
     {
+        using var source = Wrap<IFileSourceFilter>(fileSource);
         fixed (char* p = path)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, AmMediaType*, int>)
-                Com.Slot(fileSource, FileSourceLoad))(fileSource, p, mediaType);
+            return source.Value.Load(p, mediaType);
         }
     }
 
@@ -550,8 +527,11 @@ public static unsafe class DsNative
     {
         char* text;
         var mediaType = default(AmMediaType);
-        var hr = ((delegate* unmanaged[Stdcall]<void*, char**, AmMediaType*, int>)
-            Com.Slot(fileSource, FileSourceGetCurFile))(fileSource, &text, &mediaType);
+        int hr;
+        using (var source = Wrap<IFileSourceFilter>(fileSource))
+        {
+            hr = source.Value.GetCurFile(&text, &mediaType);
+        }
 
         FreeMediaTypeContents(&mediaType);
         if (HResult.Failed(hr) || text is null)
@@ -572,35 +552,39 @@ public static unsafe class DsNative
     /// <summary>IFileSinkFilter::SetFileName.</summary>
     public static int SetFileName(void* fileSink, string path, AmMediaType* mediaType)
     {
+        using var sink = Wrap<IFileSinkFilter>(fileSink);
         fixed (char* p = path)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, AmMediaType*, int>)
-                Com.Slot(fileSink, FileSinkSetFileName))(fileSink, p, mediaType);
+            return sink.Value.SetFileName(p, mediaType);
         }
     }
 
     // --------------------------------------------------- ICaptureGraphBuilder2
 
     /// <summary>ICaptureGraphBuilder2::SetFiltergraph.</summary>
-    public static int SetFiltergraph(void* builder, void* graph) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int>)
-            Com.Slot(builder, CaptureBuilderSetFiltergraph))(builder, graph);
+    public static int SetFiltergraph(void* builder, void* graph)
+    {
+        using var capture = Wrap<ICaptureGraphBuilder2>(builder);
+        return capture.Value.SetFiltergraph(graph);
+    }
 
     /// <summary>ICaptureGraphBuilder2::RenderStream, the call that wires a capture branch.</summary>
     public static int RenderStream(
-        void* builder, Guid* category, Guid* mediaType, void* source, void* intermediate, void* sink) =>
-        ((delegate* unmanaged[Stdcall]<void*, Guid*, Guid*, void*, void*, void*, int>)
-            Com.Slot(builder, CaptureBuilderRenderStream))(builder, category, mediaType, source, intermediate, sink);
+        void* builder, Guid* category, Guid* mediaType, void* source, void* intermediate, void* sink)
+    {
+        using var capture = Wrap<ICaptureGraphBuilder2>(builder);
+        return capture.Value.RenderStream(category, mediaType, source, intermediate, sink);
+    }
 
     /// <summary>ICaptureGraphBuilder2::FindInterface, which searches a branch for an interface.</summary>
     public static int FindInterface(
         void* builder, Guid* category, Guid* mediaType, void* filter, in Guid iid, out void* result)
     {
+        using var capture = Wrap<ICaptureGraphBuilder2>(builder);
         fixed (Guid* pIid = &iid)
         fixed (void** p = &result)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, Guid*, void*, Guid*, void**, int>)
-                Com.Slot(builder, CaptureBuilderFindInterface))(builder, category, mediaType, filter, pIid, p);
+            return capture.Value.FindInterface(category, mediaType, filter, pIid, p);
         }
     }
 
@@ -608,51 +592,57 @@ public static unsafe class DsNative
     public static int SetOutputFileName(
         void* builder, in Guid type, string path, out void* muxer, out void* sink)
     {
+        using var capture = Wrap<ICaptureGraphBuilder2>(builder);
         fixed (Guid* pType = &type)
         fixed (char* pPath = path)
         fixed (void** pMuxer = &muxer)
         fixed (void** pSink = &sink)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, char*, void**, void**, int>)
-                Com.Slot(builder, CaptureBuilderSetOutputFileName))(builder, pType, pPath, pMuxer, pSink);
+            return capture.Value.SetOutputFileName(pType, pPath, pMuxer, pSink);
         }
     }
 
     // ---------------------------------------------------------- ISampleGrabber
 
     /// <summary>ISampleGrabber::SetMediaType.</summary>
-    public static int SetGrabberMediaType(void* grabber, AmMediaType* mediaType) =>
-        ((delegate* unmanaged[Stdcall]<void*, AmMediaType*, int>)
-            Com.Slot(grabber, SampleGrabberSetMediaType))(grabber, mediaType);
+    public static int SetGrabberMediaType(void* grabber, AmMediaType* mediaType)
+    {
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
+        return sampleGrabber.Value.SetMediaType(mediaType);
+    }
 
     /// <summary>ISampleGrabber::GetConnectedMediaType.</summary>
     public static int GetGrabberMediaType(void* grabber, out AmMediaType mediaType)
     {
         mediaType = default;
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
         fixed (AmMediaType* p = &mediaType)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, AmMediaType*, int>)
-                Com.Slot(grabber, SampleGrabberGetConnectedMediaType))(grabber, p);
+            return sampleGrabber.Value.GetConnectedMediaType(p);
         }
     }
 
     /// <summary>ISampleGrabber::SetOneShot.</summary>
-    public static int SetOneShot(void* grabber, bool oneShot) =>
-        ((delegate* unmanaged[Stdcall]<void*, int, int>)
-            Com.Slot(grabber, SampleGrabberSetOneShot))(grabber, oneShot ? 1 : 0);
+    public static int SetOneShot(void* grabber, bool oneShot)
+    {
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
+        return sampleGrabber.Value.SetOneShot(oneShot ? 1 : 0);
+    }
 
     /// <summary>ISampleGrabber::SetBufferSamples, which keeps a copy for GetCurrentBuffer.</summary>
-    public static int SetBufferSamples(void* grabber, bool buffer) =>
-        ((delegate* unmanaged[Stdcall]<void*, int, int>)
-            Com.Slot(grabber, SampleGrabberSetBufferSamples))(grabber, buffer ? 1 : 0);
+    public static int SetBufferSamples(void* grabber, bool buffer)
+    {
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
+        return sampleGrabber.Value.SetBufferSamples(buffer ? 1 : 0);
+    }
 
     /// <summary>ISampleGrabber::GetCurrentBuffer.</summary>
     public static int GetCurrentBuffer(void* grabber, ref int size, byte* buffer)
     {
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
         fixed (int* p = &size)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, int*, byte*, int>)
-                Com.Slot(grabber, SampleGrabberGetCurrentBuffer))(grabber, p, buffer);
+            return sampleGrabber.Value.GetCurrentBuffer(p, buffer);
         }
     }
 
@@ -660,29 +650,37 @@ public static unsafe class DsNative
     /// ISampleGrabber::SetCallback. <paramref name="kind"/> is 0 for SampleCB and
     /// 1 for BufferCB.
     /// </summary>
-    public static int SetCallback(void* grabber, void* callback, int kind) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int, int>)
-            Com.Slot(grabber, SampleGrabberSetCallback))(grabber, callback, kind);
+    public static int SetCallback(void* grabber, void* callback, int kind)
+    {
+        using var sampleGrabber = Wrap<ISampleGrabber>(grabber);
+        return sampleGrabber.Value.SetCallback(callback, kind);
+    }
 
     // ------------------------------------------------------------ IMediaSample
 
     /// <summary>IMediaSample::GetPointer.</summary>
     public static int GetSamplePointer(void* sample, out byte* data)
     {
+        using var mediaSample = Wrap<IMediaSample>(sample);
         fixed (byte** p = &data)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, byte**, int>)
-                Com.Slot(sample, MediaSampleGetPointer))(sample, p);
+            return mediaSample.Value.GetPointer(p);
         }
     }
 
     /// <summary>IMediaSample::GetSize, the capacity of the buffer.</summary>
-    public static int GetSampleSize(void* sample) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(sample, MediaSampleGetSize))(sample);
+    public static int GetSampleSize(void* sample)
+    {
+        using var mediaSample = Wrap<IMediaSample>(sample);
+        return mediaSample.Value.GetSize();
+    }
 
     /// <summary>IMediaSample::GetActualDataLength, the bytes actually valid.</summary>
-    public static int GetSampleLength(void* sample) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(sample, MediaSampleGetActualDataLength))(sample);
+    public static int GetSampleLength(void* sample)
+    {
+        using var mediaSample = Wrap<IMediaSample>(sample);
+        return mediaSample.Value.GetActualDataLength();
+    }
 
     /// <summary>
     /// IMediaSample::GetMediaType. Returns S_OK and an allocated media type only
@@ -690,21 +688,21 @@ public static unsafe class DsNative
     /// </summary>
     public static int GetSampleMediaType(void* sample, out AmMediaType* mediaType)
     {
+        using var mediaSample = Wrap<IMediaSample>(sample);
         fixed (AmMediaType** p = &mediaType)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, AmMediaType**, int>)
-                Com.Slot(sample, MediaSampleGetMediaType))(sample, p);
+            return mediaSample.Value.GetMediaType(p);
         }
     }
 
     /// <summary>IMediaSample::GetTime, in 100-nanosecond units.</summary>
     public static int GetSampleTime(void* sample, out long start, out long end)
     {
+        using var mediaSample = Wrap<IMediaSample>(sample);
         fixed (long* pStart = &start)
         fixed (long* pEnd = &end)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, long*, int>)
-                Com.Slot(sample, MediaSampleGetTime))(sample, pStart, pEnd);
+            return mediaSample.Value.GetTime(pStart, pEnd);
         }
     }
 

@@ -199,3 +199,13 @@ internal unsafe partial interface IAudioClock
     [PreserveSig]
     int GetCharacteristics(uint* characteristics);
 }
+
+// mmdeviceapi.h: what ActivateAudioInterfaceAsync hands back once its completion handler has run.
+[GeneratedComInterface]
+[Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IActivateAudioInterfaceAsyncOperation
+{
+    [PreserveSig]
+    int GetActivateResult(int* activateResult, void** activatedInterface);
+}

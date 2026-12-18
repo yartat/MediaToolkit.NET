@@ -10,13 +10,13 @@ using MediaToolkitNet.Abstractions;
 namespace MediaToolkitNet.Interop.Com;
 
 /// <summary>
-/// Raw COM access through vtable slots.
+/// The three <c>IUnknown</c> methods on a raw interface pointer, called through the vtable.
 /// </summary>
 /// <remarks>
 /// The Windows backend deliberately avoids <c>[ComImport]</c> and the built-in
-/// COM marshaller: every call goes through a function pointer read out of the
-/// object vtable. That keeps the interop AOT- and trim-safe and makes the exact
-/// calling convention visible at the call site.
+/// COM marshaller, which keeps the interop AOT- and trim-safe. Every other interface is declared once with
+/// <c>[GeneratedComInterface]</c> and held in a <see cref="ComRef{T}"/>; the pointer functions here are for the objects
+/// that are handed around as raw pointers, and for the objects this library implements itself.
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public static unsafe class Com

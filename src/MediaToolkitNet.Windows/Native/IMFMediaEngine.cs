@@ -196,3 +196,50 @@ internal unsafe partial interface IMFMediaEngine
     [PreserveSig]
     int OnVideoStreamTick(long* presentationTime);
 }
+
+[GeneratedComInterface]
+[Guid("4D645ACE-26AA-4688-9BE1-DF3516990B93")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IMFMediaEngineClassFactory
+{
+    [PreserveSig]
+    int CreateInstance(uint flags, void* attributes, void** engine);
+}
+
+// mfobjects.h; declared as far as ResetDevice, the only method called.
+[GeneratedComInterface]
+[Guid("eb533d5d-2db6-40f8-97a9-494692014f07")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IMFDXGIDeviceManager
+{
+    [PreserveSig]
+    int CloseDeviceHandle();
+
+    [PreserveSig]
+    int GetVideoService();
+
+    [PreserveSig]
+    int LockDevice();
+
+    [PreserveSig]
+    int OpenDeviceHandle();
+
+    [PreserveSig]
+    int ResetDevice(void* device, uint resetToken);
+}
+
+// d3d10.h.
+[GeneratedComInterface]
+[Guid("9B7E4E00-342C-4106-A19F-4F2704F689F0")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface ID3D10Multithread
+{
+    [PreserveSig]
+    void Enter();
+
+    [PreserveSig]
+    void Leave();
+
+    [PreserveSig]
+    int SetMultithreadProtected(int protect);
+}

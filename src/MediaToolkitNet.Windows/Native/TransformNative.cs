@@ -29,12 +29,6 @@ internal static unsafe partial class Transforms
     public const uint AsyncMft = 0x2;
     public const uint SortAndFilter = 0x40;
 
-    // IMFSinkWriterEx : IMFSinkWriter, whose methods end at GetStatistics (13).
-    public const int SinkWriterGetTransformForStream = 14;
-
-    // IMFTransform : IUnknown: GetStreamLimits 3 ... GetAttributes 8.
-    public const int TransformGetAttributes = 8;
-
     [LibraryImport("mfplat.dll", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int MFTRegisterLocal(
         void* factory, Guid* category, string name, uint flags,

@@ -153,9 +153,15 @@ internal sealed unsafe class EncoderChoice : IDisposable
         Guid? clsid = null;
         foreach (var (category, transform) in TransformsOf(writer, stream))
         {
-            void* attributes;
-            var get = (delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot((void*)transform, Transforms.TransformGetAttributes);
-            if (category == MfApi.CategoryVideoEncoder && HResult.Succeeded(get((void*)transform, &attributes)))
+            void* attributes = null;
+            var fetched = false;
+            if (category == MfApi.CategoryVideoEncoder)
+            {
+                using var asTransform = ComRef<IMFTransform>.Borrow((void*)transform);
+                fetched = HResult.Succeeded(asTransform.Value.GetAttributes(&attributes));
+            }
+
+            if (fetched)
             {
                 if (HResult.Succeeded(Mf.GetGuid(attributes, Transforms.TransformClsid, out var value)))
                 {
@@ -192,13 +198,12 @@ internal sealed unsafe class EncoderChoice : IDisposable
             return result;
         }
 
-        var get = (delegate* unmanaged[Stdcall]<void*, uint, uint, Guid*, void**, int>)
-            Com.Slot(extended, Transforms.SinkWriterGetTransformForStream);
+        using var writerEx = ComRef<IMFSinkWriterEx>.Adopt(extended);
         for (var i = 0u; ; i++)
         {
             Guid category;
             void* transform;
-            if (HResult.Failed(get(extended, stream, i, &category, &transform)))
+            if (HResult.Failed(writerEx.Value.GetTransformForStream(stream, i, &category, &transform)))
             {
                 break;
             }
@@ -206,7 +211,6 @@ internal sealed unsafe class EncoderChoice : IDisposable
             result.Add((category, (nint)transform));
         }
 
-        Com.Release(extended);
         return result;
     }
 

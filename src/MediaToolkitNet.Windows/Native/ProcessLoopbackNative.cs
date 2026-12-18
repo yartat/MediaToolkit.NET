@@ -21,7 +21,6 @@ internal static unsafe partial class ActivateAudio
 {
     // IActivateAudioInterfaceCompletionHandler: IUnknown 0-2, ActivateCompleted 3.
     // IActivateAudioInterfaceAsyncOperation: IUnknown 0-2, GetActivateResult 3.
-    private const int OperationGetActivateResult = 3;
 
     private const int SlotCount = 4;
 
@@ -80,10 +79,13 @@ internal static unsafe partial class ActivateAudio
 
             int activation;
             void* result;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, void**, int>)Com.Slot(operation, OperationGetActivateResult))(
-                    operation, &activation, &result),
-                "IActivateAudioInterfaceAsyncOperation::GetActivateResult");
+            using (var asyncOperation = ComRef<IActivateAudioInterfaceAsyncOperation>.Borrow(operation))
+            {
+                HResult.ThrowIfFailed(
+                    asyncOperation.Value.GetActivateResult(&activation, &result),
+                    "IActivateAudioInterfaceAsyncOperation::GetActivateResult");
+            }
+
             HResult.ThrowIfFailed(activation, $"the activation of {devicePath}");
             return new ComPtr(result);
         }

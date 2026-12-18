@@ -26,14 +26,7 @@ internal static unsafe partial class MediaEngine
     public static readonly Guid AttributeDxgiManager = new("065702da-1094-486d-8617-ee7cc4ee4648");
     public static readonly Guid AttributeVideoOutputFormat = new("5066893c-8cf9-42bc-8b8a-472212e52726");
 
-    // IMFMediaEngineClassFactory: CreateInstance 3.
-    public const int FactoryCreateInstance = 3;
-
     // IMFMediaEngine itself is the generated interface of IMFMediaEngine.cs, not slot constants.
-
-    // IMFDXGIDeviceManager: ResetDevice 7. ID3D10Multithread: SetMultithreadProtected 5.
-    public const int ManagerResetDevice = 7;
-    public const int MultithreadSetProtected = 5;
 
     // MF_MEDIA_ENGINE_EVENT.
     public const uint EventError = 5;
@@ -58,15 +51,20 @@ internal static unsafe partial class MediaEngine
     {
         if (HResult.Succeeded(Com.QueryInterface(device, IidMultithread, out var multithread)))
         {
-            ((delegate* unmanaged[Stdcall]<void*, int, int>)Com.Slot(multithread, MultithreadSetProtected))(multithread, 1);
-            Com.Release(multithread);
+            using var protect = ComRef<ID3D10Multithread>.Adopt(multithread);
+            _ = protect.Value.SetMultithreadProtected(1);
         }
 
         uint token;
         void* manager;
         HResult.ThrowIfFailed(MFCreateDXGIDeviceManager(&token, &manager), "MFCreateDXGIDeviceManager");
         var owner = new ComPtr(manager);
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, uint, int>)Com.Slot(manager, ManagerResetDevice))(manager, device, token);
+        int hr;
+        using (var deviceManager = ComRef<IMFDXGIDeviceManager>.Borrow(manager))
+        {
+            hr = deviceManager.Value.ResetDevice(device, token);
+        }
+
         if (HResult.Failed(hr))
         {
             owner.Dispose();
