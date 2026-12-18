@@ -24,15 +24,7 @@ public static class ChildProbe
     /// <summary>Runs a scenario.</summary>
     public static Outcome Run(string scenario, string media)
     {
-        var dll = Find("MediaToolkitNet.CrashProbe")
-            ?? throw new InvalidOperationException("The CrashProbe program is not built; build the solution first.");
-        using var process = Process.Start(new ProcessStartInfo("dotnet")
-        {
-            ArgumentList = { dll, scenario, media },
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        })!;
+        using var process = Start(scenario, media);
         var error = process.StandardError.ReadToEndAsync();
         var output = process.StandardOutput.ReadToEnd();
         if (!process.WaitForExit(TimeSpan.FromSeconds(120)))
@@ -41,6 +33,20 @@ public static class ChildProbe
         }
 
         return new Outcome(process.ExitCode, output + error.Result);
+    }
+
+    /// <summary>Starts a scenario and returns at once, with its output redirected; the caller waits for it and disposes it.</summary>
+    public static Process Start(string scenario, string media)
+    {
+        var dll = Find("MediaToolkitNet.CrashProbe")
+            ?? throw new InvalidOperationException("The CrashProbe program is not built; build the solution first.");
+        return Process.Start(new ProcessStartInfo("dotnet")
+        {
+            ArgumentList = { dll, scenario, media },
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        })!;
     }
 
     private static string? Find(string project)

@@ -62,8 +62,9 @@ public enum AudioStreamCategory
 /// </param>
 /// <param name="DisableDucking">
 /// Opts the stream out of the attenuation Windows gives it when a call starts and the user has asked for other sounds to be
-/// lowered (<c>IAudioSessionControl2::SetDuckingPreference</c>). It is sent once the stream is open, to the session of this stream,
-/// and whether Windows then leaves the sound alone depends on the user's own setting, which this library does not change. Only
+/// lowered (<c>IAudioSessionControl2::SetDuckingPreference</c>). It is sent once the stream is open, to the session of this stream.
+/// Windows accepted it on the machine tried and still lowered the stream when another program started a call, so it is not
+/// known to have an effect (the user's own setting, which this library does not change, also decides). Only
 /// playback is ducked: a capture stream refuses it with <c>AUDCLNT_E_WRONG_ENDPOINT_TYPE</c> (code 0x88890003).
 /// </param>
 public readonly record struct WasapiStreamOptions(

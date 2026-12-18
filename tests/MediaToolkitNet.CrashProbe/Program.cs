@@ -51,6 +51,9 @@ switch (scenario)
     case "wasapi-prefill":
         WasapiPrefill();
         break;
+    case "wasapi-call":
+        WasapiCall(media);
+        break;
     case "gstreamer-initialises-ges" when OperatingSystem.IsLinux():
         GStreamerInitialisesEditingServices();
         break;
@@ -151,6 +154,65 @@ static void SeekWhilePaused(string media)
     }
 
     Console.WriteLine($"RESULT failures={failures}");
+}
+
+// Plays a 2 kHz tone on a stream of the Communications category for the given seconds, which is what Windows takes for a call
+// and lowers the sound of other programs for. Prints "RESULT calling=true" once the stream runs.
+static void WasapiCall(string seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.WriteLine("RESULT skipped=true");
+        return;
+    }
+
+    // "<seconds>" or "<seconds>,<category>"; the category is Communications unless another is named.
+    var parts = seconds.Split(',');
+    var category = parts.Length > 1
+        ? Enum.Parse<MediaToolkitNet.Windows.AudioStreamCategory>(parts[1])
+        : MediaToolkitNet.Windows.AudioStreamCategory.Communications;
+    PlayCall(double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture), category);
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static void PlayCall(double seconds, MediaToolkitNet.Windows.AudioStreamCategory category)
+{
+    var format = MediaToolkitNet.Windows.WasapiDeviceEnumerator.GetMixFormat(null, MediaToolkitNet.Windows.Native.DataFlow.Render);
+    if (format.SampleFormat != SampleFormat.F32)
+    {
+        Console.WriteLine($"RESULT skipped=true (the mix format is {format.SampleFormat})");
+        return;
+    }
+
+    using var renderer = new MediaToolkitNet.Windows.WasapiRenderer(
+        new MediaToolkitNet.Abstractions.Capture.AudioCaptureSettings(null, format, TimeSpan.Zero),
+        options: new MediaToolkitNet.Windows.WasapiStreamOptions(category));
+
+    var tone = new float[format.SampleRate / 10 * format.Channels];
+    var next = 0;
+    renderer.Start();
+    Console.WriteLine("RESULT calling=true");
+    var clock = Stopwatch.StartNew();
+    while (clock.Elapsed.TotalSeconds < seconds)
+    {
+        for (var n = 0; n < tone.Length; n += format.Channels, next++)
+        {
+            var value = (float)(0.05 * Math.Sin(2 * Math.PI * 2000 * next / format.SampleRate));
+            for (var c = 0; c < format.Channels; c++)
+            {
+                tone[n + c] = value;
+            }
+        }
+
+        var bytes = MemoryMarshal.AsBytes(tone.AsSpan());
+        var offset = 0;
+        while (offset < bytes.Length)
+        {
+            offset += renderer.Write(bytes[offset..]);
+        }
+    }
+
+    renderer.Drain();
 }
 
 static void WasapiPrefill()
