@@ -28,6 +28,7 @@ public sealed class GStreamerDeviceFactAttribute : FactAttribute
 
 /// <summary>The device monitor, stream collections, and what the bus mask lets through.</summary>
 [SupportedOSPlatform("linux")]
+[Collection(GStreamerDeviceEventTests.Collection)]
 public class GStreamerDeviceAndStreamTests
 {
     [GStreamerFact]

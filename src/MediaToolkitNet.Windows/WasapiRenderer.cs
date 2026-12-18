@@ -61,7 +61,8 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
     /// shorter; in low-latency mode it picks the nearest period the engine offers, and zero the shortest.
     /// </param>
     /// <param name="mode">How to share the endpoint; the other parameters are as for shared mode.</param>
-    public WasapiRenderer(AudioCaptureSettings settings, WasapiMode mode = WasapiMode.Shared)
+    /// <param name="options">The category and raw mode to tell Windows about before the stream is opened.</param>
+    public WasapiRenderer(AudioCaptureSettings settings, WasapiMode mode = WasapiMode.Shared, WasapiStreamOptions options = default)
     {
         Mode = mode;
 
@@ -77,6 +78,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             HResult.ThrowIfFailed(
                 Wasapi.Activate(_device.Pointer, WinGuids.IAudioClient, out var client), "IMMDevice::Activate(IAudioClient)");
             _client = new ComPtr(client);
+            WasapiStreams.SetOptions(_client.Pointer, options);
 
             if (mode == WasapiMode.Shared)
             {
@@ -90,7 +92,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             else
             {
                 PeriodFrames = WasapiStreams.InitializeExclusive(
-                    _device.Pointer, ref _client, settings.Format, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle());
+                    _device.Pointer, ref _client, settings.Format, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle(), options);
                 Format = settings.Format;
                 _blockAlign = Format.Channels * Format.SampleFormat.BytesPerSample();
                 _period = new byte[PeriodFrames * _blockAlign];
