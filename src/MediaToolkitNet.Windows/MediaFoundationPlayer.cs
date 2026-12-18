@@ -46,10 +46,10 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private ComPtr _engine;
     private IMFMediaEngine? _media;
     private ComPtr _manager;
-    private ComPtr _device;
-    private ComPtr _context;
-    private ComPtr _target;
-    private ComPtr _staging;
+    private ComRef<ID3D11Device> _device;
+    private ComRef<ID3D11DeviceContext> _context;
+    private ComRef<ID3D11Texture2D> _target;
+    private ComRef<ID3D11Texture2D> _staging;
     private void* _notify;
     private Thread? _pump;
     private CancellationTokenSource? _stopPump;
@@ -303,8 +303,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
 
         HResult.ThrowIfFailed(hr, "D3D11CreateDevice");
-        _device = new ComPtr(device);
-        _context = new ComPtr(context);
+        _device = ComRef<ID3D11Device>.Adopt(device);
+        _context = ComRef<ID3D11DeviceContext>.Adopt(context);
     }
 
     // On a Media Foundation thread.
@@ -371,14 +371,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         _pump.Start();
     }
 
-    private ComPtr CreateTexture(uint* description)
+    private ComRef<ID3D11Texture2D> CreateTexture(uint* description)
     {
         void* texture;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, void*, void**, int>)Com.Slot(_device.Pointer, Dxgi.DeviceCreateTexture2D))(
-                _device.Pointer, description, null, &texture),
-            "ID3D11Device::CreateTexture2D");
-        return new ComPtr(texture);
+        HResult.ThrowIfFailed(_device.Value.CreateTexture2D(description, null, &texture), "ID3D11Device::CreateTexture2D");
+        return ComRef<ID3D11Texture2D>.Adopt(texture);
     }
 
     // The frame server is polled: OnVideoStreamTick answers S_OK when a new frame is due. It is asked in every state and the
@@ -418,15 +415,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             return;
         }
 
-        ((delegate* unmanaged[Stdcall]<void*, void*, void*, void>)Com.Slot(_context.Pointer, Dxgi.ContextCopyResource))(
-            _context.Pointer, _staging.Pointer, _target.Pointer);
+        _context.Value.CopyResource(_staging.Pointer, _target.Pointer);
 
         // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8.
         var mapped = stackalloc byte[16];
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, uint, byte*, int>)Com.Slot(_context.Pointer, Dxgi.ContextMap))(
-                _context.Pointer, _staging.Pointer, 0, Dxgi.MapRead, 0, mapped),
-            "ID3D11DeviceContext::Map");
+        HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
         try
         {
             var data = *(byte**)mapped;
@@ -452,8 +445,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
         finally
         {
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, void>)Com.Slot(_context.Pointer, Dxgi.ContextUnmap))(
-                _context.Pointer, _staging.Pointer, 0);
+            _context.Value.Unmap(_staging.Pointer, 0);
         }
     }
 

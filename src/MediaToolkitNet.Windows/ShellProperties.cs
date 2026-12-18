@@ -24,14 +24,12 @@ public static unsafe class ShellProperties
     {
         using var store = Open(Shell.FullPath(path), Shell.StoreRead);
         uint count;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(store.Pointer, Shell.StoreGetCount))(store.Pointer, &count),
-            "IPropertyStore::GetCount");
+        HResult.ThrowIfFailed(store.Value.GetCount(&count), "IPropertyStore::GetCount");
 
         var result = new Dictionary<string, object>(StringComparer.Ordinal);
         for (var i = 0u; i < count; i++)
         {
-            if (ReadOne(store.Pointer, i) is var (name, value))
+            if (ReadOne(store.Value, i) is var (name, value))
             {
                 result[name] = value;
             }
@@ -66,11 +64,10 @@ public static unsafe class ShellProperties
         using var store = Open(full, Shell.StoreReadWrite);
         foreach (var (name, value) in values)
         {
-            SetOne(store.Pointer, name, value);
+            SetOne(store.Value, name, value);
         }
 
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(store.Pointer, Shell.StoreCommit))(store.Pointer), "IPropertyStore::Commit");
+        HResult.ThrowIfFailed(store.Value.Commit(), "IPropertyStore::Commit");
     }
 
     // VARENUM, as far as properties use it.
@@ -87,12 +84,10 @@ public static unsafe class ShellProperties
     private const ushort FileTime = 64;
     private const ushort Vector = 0x1000;
 
-    private static (string Name, object Value)? ReadOne(void* store, uint index)
+    private static (string Name, object Value)? ReadOne(IPropertyStore store, uint index)
     {
         PropertyKey key;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint, PropertyKey*, int>)Com.Slot(store, Shell.StoreGetAt))(store, index, &key),
-            "IPropertyStore::GetAt");
+        HResult.ThrowIfFailed(store.GetAt(index, &key), "IPropertyStore::GetAt");
 
         // A property no one has given a name to cannot be asked for by name either, so it is left out.
         nint named;
@@ -105,9 +100,7 @@ public static unsafe class ShellProperties
         Marshal.FreeCoTaskMem(named);
 
         PropVariant value = default;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, PropertyKey*, PropVariant*, int>)Com.Slot(store, Shell.StoreGetValue))(store, &key, &value),
-            "IPropertyStore::GetValue");
+        HResult.ThrowIfFailed(store.GetValue(&key, &value), "IPropertyStore::GetValue");
         try
         {
             return ToObject(&value) is { } read ? (name, read) : null;
@@ -122,21 +115,19 @@ public static unsafe class ShellProperties
     private static bool IsInnate(PropertyKey* key)
     {
         void* raw;
-        var iid = Shell.IidPropertyDescription;
+        var iid = typeof(IPropertyDescription).GUID;
         if (HResult.Failed(Shell.PSGetPropertyDescription(key, &iid, &raw)))
         {
             return false;
         }
 
-        using var description = new ComPtr(raw);
+        using var description = ComRef<IPropertyDescription>.Adopt(raw);
         int flags;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int, int*, int>)Com.Slot(raw, Shell.DescriptionGetTypeFlags))(raw, Shell.Innate, &flags),
-            "IPropertyDescription::GetTypeFlags");
+        HResult.ThrowIfFailed(description.Value.GetTypeFlags(Shell.Innate, &flags), "IPropertyDescription::GetTypeFlags");
         return (flags & Shell.Innate) != 0;
     }
 
-    private static void SetOne(void* store, string name, object? value)
+    private static void SetOne(IPropertyStore store, string name, object? value)
     {
         PropertyKey key;
         if (HResult.Failed(Shell.PSGetPropertyKeyFromName(name, &key)))
@@ -157,7 +148,7 @@ public static unsafe class ShellProperties
                 throw new ArgumentException($"the value given does not fit {name}", nameof(value));
             }
 
-            var hr = ((delegate* unmanaged[Stdcall]<void*, PropertyKey*, PropVariant*, int>)Com.Slot(store, Shell.StoreSetValue))(store, &key, &variant);
+            var hr = store.SetValue(&key, &variant);
             // STG_E_ACCESSDENIED from an opened store is a handler that only reads, such as a third party's for Matroska or Ogg.
             HResult.ThrowIfFailed(
                 hr,
@@ -175,17 +166,17 @@ public static unsafe class ShellProperties
         }
     }
 
-    private static ComPtr Open(string path, int flags)
+    private static ComRef<IPropertyStore> Open(string path, int flags)
     {
         Ole32.Initialize();
         void* store;
-        var iid = Shell.IidPropertyStore;
+        var iid = typeof(IPropertyStore).GUID;
         HResult.ThrowIfFailed(
             Shell.SHGetPropertyStoreFromParsingName(path, null, flags, &iid, &store),
             flags == Shell.StoreRead
                 ? "SHGetPropertyStoreFromParsingName"
                 : "SHGetPropertyStoreFromParsingName for writing (this type of file may take no properties, or it is in use)");
-        return new ComPtr(store);
+        return ComRef<IPropertyStore>.Adopt(store);
     }
 
     private static object? ToObject(PropVariant* value)

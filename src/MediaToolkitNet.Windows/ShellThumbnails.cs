@@ -35,14 +35,12 @@ public static unsafe class ShellThumbnails
         Ole32.Initialize();
 
         void* raw;
-        var iid = Shell.IidImageFactory;
+        var iid = typeof(IShellItemImageFactory).GUID;
         HResult.ThrowIfFailed(Shell.SHCreateItemFromParsingName(full, null, &iid, &raw), "SHCreateItemFromParsingName");
-        using var factory = new ComPtr(raw);
+        using var factory = ComRef<IShellItemImageFactory>.Adopt(raw);
 
-        // SIZE is passed by value: eight bytes, the width in the low half.
         nint bitmap;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, long, int, nint*, int>)Com.Slot(factory.Pointer, Shell.ImageFactoryGetImage))(
-            factory.Pointer, ((long)size << 32) | (uint)size, iconIfNone ? 0 : Shell.ThumbnailOnly, &bitmap);
+        var hr = factory.Value.GetImage(new ShellSize { Width = size, Height = size }, iconIfNone ? 0 : Shell.ThumbnailOnly, &bitmap);
         if (hr == Shell.NoThumbnail && !iconIfNone)
         {
             return false;

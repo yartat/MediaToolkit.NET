@@ -9,9 +9,8 @@ using System.Runtime.Versioning;
 namespace MediaToolkitNet.Windows.Native;
 
 /// <summary>
-/// Entry points and vtable slots of DXGI and Direct3D 11 as far as Desktop Duplication needs them. The slot numbers
-/// count every method of every base interface, from the vtbl structs in <c>dxgi.h</c>, <c>dxgi1_2.h</c> and
-/// <c>d3d11.h</c> of the Windows SDK.
+/// Entry points and constants of DXGI and Direct3D 11 as far as Desktop Duplication and Graphics Capture need them; the
+/// interfaces are declared in <c>DxgiInterfaces.cs</c> from <c>dxgi.h</c>, <c>dxgi1_2.h</c> and <c>d3d11.h</c>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public static unsafe partial class Dxgi
@@ -55,62 +54,15 @@ public static unsafe partial class Dxgi
     /// <summary><c>D3D_DRIVER_TYPE_UNKNOWN</c>: the adapter is given.</summary>
     public const int DriverTypeUnknown = 0;
 
-    // IDXGIObject: 3-6. IDXGIFactory: EnumAdapters 7 ... CreateSoftwareAdapter 11. IDXGIFactory1: EnumAdapters1 12.
-    internal const int FactoryEnumAdapters1 = 12;
-
-    // IDXGIAdapter (and IDXGIAdapter1, which only adds to it): EnumOutputs 7.
-    internal const int AdapterEnumOutputs = 7;
-
-    // IDXGIObject 3-6, IDXGIDeviceSubObject GetDevice 7, IDXGIResource: GetSharedHandle 8 ... (not used).
-    // IDXGIOutput: GetDesc 7. IDXGIOutput1 adds to the end of IDXGIOutput: DuplicateOutput 22.
-    internal const int OutputGetDesc = 7;
-
-    internal const int Output1DuplicateOutput = 22;
-
-    // IDXGIOutputDuplication: GetDesc 7, AcquireNextFrame 8, GetFrameDirtyRects 9, GetFrameMoveRects 10,
-    // GetFramePointerShape 11, ReleaseFrame 14.
-    internal const int DuplicationGetDesc = 7;
-
-    internal const int DuplicationAcquireNextFrame = 8;
-
-    internal const int DuplicationGetFrameDirtyRects = 9;
-
-    internal const int DuplicationGetFrameMoveRects = 10;
-
-    internal const int DuplicationGetFramePointerShape = 11;
-
-    internal const int DuplicationReleaseFrame = 14;
-
-    // ID3D11Device: CreateTexture2D 5. ID3D11DeviceContext: Map 14, Unmap 15, CopyResource 47.
-    internal const int DeviceCreateTexture2D = 5;
-
-    internal const int ContextMap = 14;
-
-    internal const int ContextUnmap = 15;
-
-    internal const int ContextCopyResource = 47;
-
-    // ID3D11Texture2D: ID3D11Resource GetType 7 ... GetEvictionPriority 9, GetDesc 10.
-    internal const int Texture2DGetDesc = 10;
-
-    /// <summary><c>IDXGIFactory1</c></summary>
-    public static readonly Guid IidFactory1 = new("770aae78-f26f-4dba-a829-253c83d1b387");
-
-    /// <summary><c>IDXGIOutput1</c></summary>
-    public static readonly Guid IidOutput1 = new("00cddea8-939b-4b83-a340-a685226666cc");
-
-    /// <summary><c>ID3D11Texture2D</c></summary>
-    public static readonly Guid IidTexture2D = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
-
     /// <summary><c>BOOL EnumDisplaySettingsW(LPCWSTR deviceName, DWORD modeNum, DEVMODEW *)</c>; <c>modeNum</c> -1 is the current mode.</summary>
     [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
     public static partial int EnumDisplaySettingsW(string? deviceName, int modeNum, byte* devMode);
 
     [LibraryImport("dxgi.dll")]
-    public static partial int CreateDXGIFactory1(Guid* riid, void** factory);
+    internal static partial int CreateDXGIFactory1(Guid* riid, void** factory);
 
     [LibraryImport("d3d11.dll")]
-    public static partial int D3D11CreateDevice(
+    internal static partial int D3D11CreateDevice(
         void* adapter,
         int driverType,
         nint software,

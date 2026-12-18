@@ -63,13 +63,13 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     private readonly TimeSpan _interval;
     private readonly int _frameRate;
 
-    private ComPtr _item;
-    private ComPtr _device;
-    private ComPtr _context;
-    private ComPtr _direct3DDevice;
-    private ComPtr _pool;
-    private ComPtr _session;
-    private ComPtr _staging;
+    private ComRef<IGraphicsCaptureItem> _item;
+    private ComRef<ID3D11Device> _device;
+    private ComRef<ID3D11DeviceContext> _context;
+    private ComRef<IInspectable> _direct3DDevice;
+    private ComRef<IDirect3D11CaptureFramePool> _pool;
+    private ComRef<IGraphicsCaptureSession> _session;
+    private ComRef<ID3D11Texture2D> _staging;
     private uint _stagingWidth;
     private uint _stagingHeight;
     private int _poolWidth;
@@ -99,17 +99,15 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             Ole32.Initialize();
             CreateItem(window, monitor);
             CreateDevice();
-            var size = stackalloc int[2];
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(_item.Pointer, Wgc.ItemGetSize))(_item.Pointer, size),
-                "IGraphicsCaptureItem::get_Size");
-            _poolWidth = size[0];
-            _poolHeight = size[1];
+            SizeInt32 size;
+            HResult.ThrowIfFailed(_item.Value.GetSize(&size), "IGraphicsCaptureItem::get_Size");
+            _poolWidth = size.Width;
+            _poolHeight = size.Height;
             CreatePool();
             Format = new VideoFormat(_poolWidth, _poolHeight, PixelFormat.Bgra32, frameRate);
 
             nint name;
-            if (HResult.Succeeded(((delegate* unmanaged[Stdcall]<void*, nint*, int>)Com.Slot(_item.Pointer, Wgc.ItemGetDisplayName))(_item.Pointer, &name)))
+            if (HResult.Succeeded(_item.Value.GetDisplayName(&name)))
             {
                 Title = Wgc.TakeString(name);
             }
@@ -308,7 +306,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             _staging.Dispose();
             if (!_pool.IsNull)
             {
-                Wgc.Close(_pool.Pointer);
+                Wgc.Close(_pool);
             }
 
             _pool.Dispose();
@@ -331,8 +329,8 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         try
         {
             Ole32.Initialize();
-            using var interop = Wgc.GetActivationFactory(Wgc.ItemClass, Wgc.IidItemInterop);
-            using var statics = Wgc.GetActivationFactory(Wgc.FramePoolClass, Wgc.IidFramePoolStatics2);
+            using var interop = Wgc.GetActivationFactory<IGraphicsCaptureItemInterop>(Wgc.ItemClass);
+            using var statics = Wgc.GetActivationFactory<IDirect3D11CaptureFramePoolStatics2>(Wgc.FramePoolClass);
             return true;
         }
         catch (Exception ex) when (ex is MediaToolkitNetException or DllNotFoundException or EntryPointNotFoundException)
@@ -392,16 +390,14 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
 
     private void CreateItem(nint window, nint monitor)
     {
-        using var interop = Wgc.GetActivationFactory(Wgc.ItemClass, Wgc.IidItemInterop);
+        using var interop = Wgc.GetActivationFactory<IGraphicsCaptureItemInterop>(Wgc.ItemClass);
         void* item;
-        var iid = Wgc.IidItem;
+        var iid = typeof(IGraphicsCaptureItem).GUID;
         var hr = window != 0
-            ? ((delegate* unmanaged[Stdcall]<void*, nint, Guid*, void**, int>)Com.Slot(interop.Pointer, Wgc.InteropCreateForWindow))(
-                interop.Pointer, window, &iid, &item)
-            : ((delegate* unmanaged[Stdcall]<void*, nint, Guid*, void**, int>)Com.Slot(interop.Pointer, Wgc.InteropCreateForMonitor))(
-                interop.Pointer, monitor, &iid, &item);
+            ? interop.Value.CreateForWindow(window, &iid, &item)
+            : interop.Value.CreateForMonitor(monitor, &iid, &item);
         HResult.ThrowIfFailed(hr, window != 0 ? "IGraphicsCaptureItemInterop::CreateForWindow" : "IGraphicsCaptureItemInterop::CreateForMonitor");
-        _item = new ComPtr(item);
+        _item = ComRef<IGraphicsCaptureItem>.Adopt(item);
     }
 
     // A Direct3D 11 device with BGRA support on the default adapter, wrapped as the WinRT IDirect3DDevice.
@@ -413,29 +409,26 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         HResult.ThrowIfFailed(
             Dxgi.D3D11CreateDevice(null, 1, 0, Dxgi.CreateDeviceBgraSupport, null, 0, Dxgi.SdkVersion, &device, &level, &context),
             "D3D11CreateDevice");
-        _device = new ComPtr(device);
-        _context = new ComPtr(context);
+        _device = ComRef<ID3D11Device>.Adopt(device);
+        _context = ComRef<ID3D11DeviceContext>.Adopt(context);
 
-        using var dxgiDevice = _device.QueryInterface(Wgc.IidDxgiDevice);
+        using var dxgiDevice = _device.As<IDXGIDevice>();
         void* wrapped;
         HResult.ThrowIfFailed(Wgc.CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice.Pointer, &wrapped), "CreateDirect3D11DeviceFromDXGIDevice");
-        _direct3DDevice = new ComPtr(wrapped);
+        _direct3DDevice = ComRef<IInspectable>.Adopt(wrapped);
     }
 
     // A free-threaded pool, so frames can be fetched from any thread with no dispatcher queue.
     private void CreatePool()
     {
-        using var statics = Wgc.GetActivationFactory(Wgc.FramePoolClass, Wgc.IidFramePoolStatics2);
+        using var statics = Wgc.GetActivationFactory<IDirect3D11CaptureFramePoolStatics2>(Wgc.FramePoolClass);
         void* pool;
         HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, int, int, long, void**, int>)Com.Slot(statics.Pointer, Wgc.StaticsCreateFreeThreaded))(
-                statics.Pointer, _direct3DDevice.Pointer, Wgc.PixelFormatB8G8R8A8, BufferCount, PackSize(_poolWidth, _poolHeight), &pool),
+            statics.Value.CreateFreeThreaded(
+                _direct3DDevice.Pointer, Wgc.PixelFormatB8G8R8A8, BufferCount, new SizeInt32 { Width = _poolWidth, Height = _poolHeight }, &pool),
             "IDirect3D11CaptureFramePoolStatics2::CreateFreeThreaded");
-        _pool = new ComPtr(pool);
+        _pool = ComRef<IDirect3D11CaptureFramePool>.Adopt(pool);
     }
-
-    // SizeInt32 {Width, Height} is eight bytes passed by value: one register on x64, Width in the low half.
-    private static long PackSize(int width, int height) => (uint)width | ((long)height << 32);
 
     private void EnsureSession()
     {
@@ -447,39 +440,32 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         // A pool makes one session in its life: after Stop the next Start needs a pool of its own.
         if (_pool.IsNull)
         {
-            var size = stackalloc int[2];
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(_item.Pointer, Wgc.ItemGetSize))(_item.Pointer, size),
-                "IGraphicsCaptureItem::get_Size");
-            _poolWidth = size[0];
-            _poolHeight = size[1];
+            SizeInt32 size;
+            HResult.ThrowIfFailed(_item.Value.GetSize(&size), "IGraphicsCaptureItem::get_Size");
+            _poolWidth = size.Width;
+            _poolHeight = size.Height;
             Format = new VideoFormat(_poolWidth, _poolHeight, PixelFormat.Bgra32, _frameRate);
             CreatePool();
         }
 
         void* session;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, void**, int>)Com.Slot(_pool.Pointer, Wgc.PoolCreateCaptureSession))(
-                _pool.Pointer, _item.Pointer, &session),
-            "IDirect3D11CaptureFramePool::CreateCaptureSession");
-        _session = new ComPtr(session);
+        HResult.ThrowIfFailed(_pool.Value.CreateCaptureSession(_item.Pointer, &session), "IDirect3D11CaptureFramePool::CreateCaptureSession");
+        _session = ComRef<IGraphicsCaptureSession>.Adopt(session);
 
         // Both switches are optional features of newer builds: a refusal leaves the default.
-        if (HResult.Succeeded(Com.QueryInterface(session, Wgc.IidSession2, out var session2)))
+        if (HResult.Succeeded(Com.QueryInterface(_session.Pointer, typeof(IGraphicsCaptureSession2).GUID, out var session2)))
         {
-            ((delegate* unmanaged[Stdcall]<void*, byte, int>)Com.Slot(session2, Wgc.Session2PutCursor))(session2, _cursor ? (byte)1 : (byte)0);
-            Com.Release(session2);
+            using var cursor = ComRef<IGraphicsCaptureSession2>.Adopt(session2);
+            _ = cursor.Value.PutIsCursorCaptureEnabled(_cursor ? (byte)1 : (byte)0);
         }
 
-        if (!_border && HResult.Succeeded(Com.QueryInterface(session, Wgc.IidSession3, out var session3)))
+        if (!_border && HResult.Succeeded(Com.QueryInterface(_session.Pointer, typeof(IGraphicsCaptureSession3).GUID, out var session3)))
         {
-            ((delegate* unmanaged[Stdcall]<void*, byte, int>)Com.Slot(session3, Wgc.Session3PutBorder))(session3, 0);
-            Com.Release(session3);
+            using var border = ComRef<IGraphicsCaptureSession3>.Adopt(session3);
+            _ = border.Value.PutIsBorderRequired(0);
         }
 
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(session, Wgc.SessionStartCapture))(session),
-            "IGraphicsCaptureSession::StartCapture");
+        HResult.ThrowIfFailed(_session.Value.StartCapture(), "IGraphicsCaptureSession::StartCapture");
     }
 
     private void CloseSession()
@@ -489,10 +475,10 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             return;
         }
 
-        Wgc.Close(_session.Pointer);
+        Wgc.Close(_session);
         _session.Dispose();
         _session = default;
-        Wgc.Close(_pool.Pointer);
+        Wgc.Close(_pool);
         _pool.Dispose();
         _pool = default;
     }
@@ -548,23 +534,20 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     // Takes the next frame the pool has, follows a change of size, and hands it over unless it comes too soon.
     private bool NextFrame(VideoFrameHandler handler, bool throttle)
     {
-        void* frame;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(_pool.Pointer, Wgc.PoolTryGetNextFrame))(_pool.Pointer, &frame),
-            "IDirect3D11CaptureFramePool::TryGetNextFrame");
-        if (frame is null)
+        void* framePointer;
+        HResult.ThrowIfFailed(_pool.Value.TryGetNextFrame(&framePointer), "IDirect3D11CaptureFramePool::TryGetNextFrame");
+        if (framePointer is null)
         {
             return false;
         }
 
+        var frame = ComRef<IDirect3D11CaptureFrame>.Adopt(framePointer);
         var resized = false;
         try
         {
-            var content = stackalloc int[2];
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(frame, Wgc.FrameGetContentSize))(frame, content),
-                "IDirect3D11CaptureFrame::get_ContentSize");
-            if (content[0] <= 0 || content[1] <= 0)
+            SizeInt32 content;
+            HResult.ThrowIfFailed(frame.Value.GetContentSize(&content), "IDirect3D11CaptureFrame::get_ContentSize");
+            if (content.Width <= 0 || content.Height <= 0)
             {
                 return false;
             }
@@ -572,7 +555,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             // This frame is in a texture of the old size, so it is not the picture. A pool made again at the new size
             // delivers frames only when the window next draws; a new session sends its first frame at once, so the
             // session is made again (once the frame is let go, below) and that frame is the picture at its new size.
-            if (content[0] != _poolWidth || content[1] != _poolHeight)
+            if (content.Width != _poolWidth || content.Height != _poolHeight)
             {
                 resized = true;
                 return false;
@@ -585,20 +568,15 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             }
 
             void* surface;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(frame, Wgc.FrameGetSurface))(frame, &surface),
-                "IDirect3D11CaptureFrame::get_Surface");
-            using var surfacePtr = new ComPtr(surface);
-            using var access = surfacePtr.QueryInterface(Wgc.IidDxgiInterfaceAccess);
+            HResult.ThrowIfFailed(frame.Value.GetSurface(&surface), "IDirect3D11CaptureFrame::get_Surface");
+            using var surfacePtr = ComRef<IDirect3DSurface>.Adopt(surface);
+            using var access = surfacePtr.As<IDirect3DDxgiInterfaceAccess>();
             void* texture;
-            var iid = Dxgi.IidTexture2D;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, Guid*, void**, int>)Com.Slot(access.Pointer, Wgc.DxgiAccessGetInterface))(
-                    access.Pointer, &iid, &texture),
-                "IDirect3DDxgiInterfaceAccess::GetInterface");
-            using var texturePtr = new ComPtr(texture);
+            var iid = typeof(ID3D11Texture2D).GUID;
+            HResult.ThrowIfFailed(access.Value.GetInterface(&iid, &texture), "IDirect3DDxgiInterfaceAccess::GetInterface");
+            using var texturePtr = ComRef<ID3D11Texture2D>.Adopt(texture);
 
-            if (!Deliver(texture, content[0], content[1], now, handler))
+            if (!Deliver(texturePtr, content.Width, content.Height, now, handler))
             {
                 return false;
             }
@@ -609,7 +587,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         finally
         {
             Wgc.Close(frame);
-            Com.Release(frame);
+            frame.Dispose();
             if (resized)
             {
                 CloseSession();
@@ -621,10 +599,10 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     // D3D11_TEXTURE2D_DESC: Width 0, Height 4, MipLevels 8, ArraySize 12, Format 16, SampleDesc.Count 20, .Quality 24,
     // Usage 28, BindFlags 32, CPUAccessFlags 36, MiscFlags 40; 44 bytes.
     // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8, UINT DepthPitch 12; 16 bytes.
-    private bool Deliver(void* texture, int width, int height, TimeSpan timestamp, VideoFrameHandler handler)
+    private bool Deliver(ComRef<ID3D11Texture2D> texture, int width, int height, TimeSpan timestamp, VideoFrameHandler handler)
     {
         var description = stackalloc uint[11];
-        ((delegate* unmanaged[Stdcall]<void*, uint*, void>)Com.Slot(texture, Dxgi.Texture2DGetDesc))(texture, description);
+        texture.Value.GetDesc(description);
         if (description[4] != Dxgi.FormatB8G8R8A8)
         {
             throw new MediaToolkitNetException(BackendName, $"the captured image has the DXGI format {description[4]}, not BGRA", 0);
@@ -639,14 +617,10 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         }
 
         EnsureStaging(description);
-        ((delegate* unmanaged[Stdcall]<void*, void*, void*, void>)Com.Slot(_context.Pointer, Dxgi.ContextCopyResource))(
-            _context.Pointer, _staging.Pointer, texture);
+        _context.Value.CopyResource(_staging.Pointer, texture.Pointer);
 
         var mapped = stackalloc byte[16];
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, uint, byte*, int>)Com.Slot(_context.Pointer, Dxgi.ContextMap))(
-                _context.Pointer, _staging.Pointer, 0, Dxgi.MapRead, 0, mapped),
-            "ID3D11DeviceContext::Map");
+        HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
         try
         {
             var data = *(byte**)mapped;
@@ -665,8 +639,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         }
         finally
         {
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, void>)Com.Slot(_context.Pointer, Dxgi.ContextUnmap))(
-                _context.Pointer, _staging.Pointer, 0);
+            _context.Value.Unmap(_staging.Pointer, 0);
         }
     }
 
@@ -678,6 +651,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         }
 
         _staging.Dispose();
+        _staging = default;
         var description = stackalloc uint[11];
         for (var i = 0; i < 11; i++)
         {
@@ -694,11 +668,8 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         description[10] = 0; // MiscFlags
 
         void* staging;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, void*, void**, int>)Com.Slot(_device.Pointer, Dxgi.DeviceCreateTexture2D))(
-                _device.Pointer, description, null, &staging),
-            "ID3D11Device::CreateTexture2D");
-        _staging = new ComPtr(staging);
+        HResult.ThrowIfFailed(_device.Value.CreateTexture2D(description, null, &staging), "ID3D11Device::CreateTexture2D");
+        _staging = ComRef<ID3D11Texture2D>.Adopt(staging);
         _stagingWidth = source[0];
         _stagingHeight = source[1];
     }

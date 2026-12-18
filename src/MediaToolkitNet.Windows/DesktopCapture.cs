@@ -52,11 +52,11 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     private readonly int _outputIndex;
     private readonly TimeSpan _interval;
 
-    private ComPtr _device;
-    private ComPtr _context;
-    private ComPtr _output1;
-    private ComPtr _duplication;
-    private ComPtr _staging;
+    private ComRef<ID3D11Device> _device;
+    private ComRef<ID3D11DeviceContext> _context;
+    private ComRef<IDXGIOutput1> _output1;
+    private ComRef<IDXGIOutputDuplication> _duplication;
+    private ComRef<ID3D11Texture2D> _staging;
     private uint _stagingWidth;
     private uint _stagingHeight;
     private Thread? _worker;
@@ -112,10 +112,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         {
             Open();
             var description = stackalloc uint[9];
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetDesc))(
-                    _duplication.Pointer, description),
-                "IDXGIOutputDuplication::GetDesc");
+            _duplication.Value.GetDesc(description);
 
             // DXGI_OUTDUPL_DESC: DXGI_MODE_DESC (Width 0, Height 4, ...), Rotation 28, DesktopImageInSystemMemory 32.
             Format = new VideoFormat((int)description[0], (int)description[1], PixelFormat.Bgra32, frameRate);
@@ -188,28 +185,26 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             for (var adapterIndex = 0u; ; adapterIndex++)
             {
                 void* adapter;
-                var hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(factory.Pointer, Dxgi.FactoryEnumAdapters1))(
-                    factory.Pointer, adapterIndex, &adapter);
+                var hr = factory.Value.EnumAdapters1(adapterIndex, &adapter);
                 if (hr == Dxgi.ErrorNotFound)
                 {
                     break;
                 }
 
                 HResult.ThrowIfFailed(hr, "IDXGIFactory1::EnumAdapters1");
-                using var adapterPtr = new ComPtr(adapter);
+                using var adapterPtr = ComRef<IDXGIAdapter1>.Adopt(adapter);
                 for (var outputIndex = 0u; ; outputIndex++)
                 {
                     void* output;
-                    hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(adapter, Dxgi.AdapterEnumOutputs))(
-                        adapter, outputIndex, &output);
+                    hr = adapterPtr.Value.EnumOutputs(outputIndex, &output);
                     if (hr == Dxgi.ErrorNotFound)
                     {
                         break;
                     }
 
                     HResult.ThrowIfFailed(hr, "IDXGIAdapter::EnumOutputs");
-                    using var outputPtr = new ComPtr(output);
-                    result.Add(Describe(output, result.Count));
+                    using var outputPtr = ComRef<IDXGIOutput>.Adopt(output);
+                    result.Add(Describe(outputPtr.Value, result.Count));
                 }
             }
         }
@@ -231,32 +226,29 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             for (var adapterIndex = 0u; ; adapterIndex++)
             {
                 void* adapter;
-                var hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(factory.Pointer, Dxgi.FactoryEnumAdapters1))(
-                    factory.Pointer, adapterIndex, &adapter);
+                var hr = factory.Value.EnumAdapters1(adapterIndex, &adapter);
                 if (hr == Dxgi.ErrorNotFound)
                 {
                     throw new ArgumentOutOfRangeException(nameof(outputIndex), outputIndex, $"There are only {counted} monitors.");
                 }
 
                 HResult.ThrowIfFailed(hr, "IDXGIFactory1::EnumAdapters1");
-                using var adapterPtr = new ComPtr(adapter);
+                using var adapterPtr = ComRef<IDXGIAdapter1>.Adopt(adapter);
                 for (var index = 0u; ; index++)
                 {
                     void* output;
-                    hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(adapter, Dxgi.AdapterEnumOutputs))(adapter, index, &output);
+                    hr = adapterPtr.Value.EnumOutputs(index, &output);
                     if (hr == Dxgi.ErrorNotFound)
                     {
                         break;
                     }
 
                     HResult.ThrowIfFailed(hr, "IDXGIAdapter::EnumOutputs");
-                    using var outputPtr = new ComPtr(output);
+                    using var outputPtr = ComRef<IDXGIOutput>.Adopt(output);
                     if (counted++ == outputIndex)
                     {
                         var description = stackalloc byte[96];
-                        HResult.ThrowIfFailed(
-                            ((delegate* unmanaged[Stdcall]<void*, byte*, int>)Com.Slot(output, Dxgi.OutputGetDesc))(output, description),
-                            "IDXGIOutput::GetDesc");
+                        HResult.ThrowIfFailed(outputPtr.Value.GetDesc(description), "IDXGIOutput::GetDesc");
                         return *(nint*)(description + 88);
                     }
                 }
@@ -370,22 +362,20 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     // ----------------------------------------------------------------- native
 
-    private static ComPtr CreateFactory()
+    private static ComRef<IDXGIFactory1> CreateFactory()
     {
         void* factory;
-        var iid = Dxgi.IidFactory1;
+        var iid = typeof(IDXGIFactory1).GUID;
         HResult.ThrowIfFailed(Dxgi.CreateDXGIFactory1(&iid, &factory), "CreateDXGIFactory1");
-        return new ComPtr(factory);
+        return ComRef<IDXGIFactory1>.Adopt(factory);
     }
 
     // DXGI_OUTPUT_DESC: WCHAR DeviceName[32] 0, RECT DesktopCoordinates 64 (left, top, right, bottom), BOOL Attached 80,
     // DXGI_MODE_ROTATION Rotation 84 (1 identity, 2 90, 3 180, 4 270), HMONITOR 88; 96 bytes.
-    private static DesktopOutput Describe(void* output, int index)
+    private static DesktopOutput Describe(IDXGIOutput output, int index)
     {
         var description = stackalloc byte[96];
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, byte*, int>)Com.Slot(output, Dxgi.OutputGetDesc))(output, description),
-            "IDXGIOutput::GetDesc");
+        HResult.ThrowIfFailed(output.GetDesc(description), "IDXGIOutput::GetDesc");
         var rect = (int*)(description + 64);
         var rotation = *(int*)(description + 84);
         var name = new string((char*)description);
@@ -424,20 +414,18 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             for (var adapterIndex = 0u; ; adapterIndex++)
             {
                 void* adapter;
-                var hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(factory.Pointer, Dxgi.FactoryEnumAdapters1))(
-                    factory.Pointer, adapterIndex, &adapter);
+                var hr = factory.Value.EnumAdapters1(adapterIndex, &adapter);
                 if (hr == Dxgi.ErrorNotFound)
                 {
                     throw new ArgumentOutOfRangeException(nameof(_outputIndex), _outputIndex, $"There are only {counted} monitors.");
                 }
 
                 HResult.ThrowIfFailed(hr, "IDXGIFactory1::EnumAdapters1");
-                using var adapterPtr = new ComPtr(adapter);
+                using var adapterPtr = ComRef<IDXGIAdapter1>.Adopt(adapter);
                 for (var outputIndex = 0u; ; outputIndex++)
                 {
                     void* output;
-                    hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(adapter, Dxgi.AdapterEnumOutputs))(
-                        adapter, outputIndex, &output);
+                    hr = adapterPtr.Value.EnumOutputs(outputIndex, &output);
                     if (hr == Dxgi.ErrorNotFound)
                     {
                         break;
@@ -450,9 +438,9 @@ public sealed unsafe class DesktopCapture : IVideoCapture
                         continue;
                     }
 
-                    using var outputPtr = new ComPtr(output);
-                    CreateDevice(adapter);
-                    _output1 = outputPtr.QueryInterface(Dxgi.IidOutput1);
+                    using var outputPtr = ComRef<IDXGIOutput>.Adopt(output);
+                    CreateDevice(adapterPtr.Pointer);
+                    _output1 = outputPtr.As<IDXGIOutput1>();
                     Duplicate(mayWait: false);
                     return;
                 }
@@ -472,18 +460,15 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         HResult.ThrowIfFailed(
             Dxgi.D3D11CreateDevice(adapter, Dxgi.DriverTypeUnknown, 0, Dxgi.CreateDeviceBgraSupport, null, 0, Dxgi.SdkVersion, &device, &level, &context),
             "D3D11CreateDevice");
-        _device = new ComPtr(device);
-        _context = new ComPtr(context);
+        _device = ComRef<ID3D11Device>.Adopt(device);
+        _context = ComRef<ID3D11DeviceContext>.Adopt(context);
     }
 
     // DXGI_OUTDUPL_DESC.Rotation (offset 28) is a DXGI_MODE_ROTATION: 1 is upright, 0 is not said.
     private bool IsRotated()
     {
         var description = stackalloc uint[9];
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetDesc))(
-                _duplication.Pointer, description),
-            "IDXGIOutputDuplication::GetDesc");
+        _duplication.Value.GetDesc(description);
         return description[7] > 1;
     }
 
@@ -492,9 +477,9 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     private bool Duplicate(bool mayWait)
     {
         _duplication.Dispose();
+        _duplication = default;
         void* duplication;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void**, int>)Com.Slot(_output1.Pointer, Dxgi.Output1DuplicateOutput))(
-            _output1.Pointer, _device.Pointer, &duplication);
+        var hr = _output1.Value.DuplicateOutput(_device.Pointer, &duplication);
         if (mayWait && (hr == unchecked((int)0x80070005) || hr == Dxgi.ErrorSessionDisconnected
             || hr == Dxgi.ErrorModeChangeInProgress || hr == Dxgi.ErrorAccessLost))
         {
@@ -515,13 +500,14 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
 
         HResult.ThrowIfFailed(hr, "IDXGIOutput1::DuplicateOutput");
-        _duplication = new ComPtr(duplication);
+        _duplication = ComRef<IDXGIOutputDuplication>.Adopt(duplication);
 
         // The pointer's position is on the rotated desktop and the picture is not rotated, so it would be drawn elsewhere.
         // Asked of every duplication, since a monitor can be turned under a running capture.
         if (_drawPointer && IsRotated())
         {
             _duplication.Dispose();
+            _duplication = default;
             const string refusal = "the pointer cannot be drawn on a rotated monitor";
 
             // To the constructor's caller it is something not supported; to a running capture, a failure it reports.
@@ -586,8 +572,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
         var info = stackalloc byte[64];
         void* resource;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, uint, byte*, void**, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationAcquireNextFrame))(
-            _duplication.Pointer, (uint)timeoutMs, info, &resource);
+        var hr = _duplication.Value.AcquireNextFrame((uint)timeoutMs, info, &resource);
         if (hr == Dxgi.ErrorWaitTimeout)
         {
             return;
@@ -597,7 +582,9 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         {
             // A mode change or the secure desktop: the old duplication is dead, and the next round makes another.
             _duplication.Dispose();
+            _duplication = default;
             _staging.Dispose();
+            _staging = default;
             _changes.Take();
             _pending = false;
             _whole = true;
@@ -608,14 +595,14 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         HResult.ThrowIfFailed(hr, "IDXGIOutputDuplication::AcquireNextFrame");
         try
         {
-            using var resourcePtr = new ComPtr(resource);
+            using var resourcePtr = ComRef<ID3D11Resource>.Adopt(resource);
 
             // DXGI_OUTDUPL_FRAME_INFO (48 bytes): LastPresentTime 0, LastMouseUpdateTime 8, PointerPosition 28 (x, y,
             // visible at 36), TotalMetadataBufferSize 40, PointerShapeBufferSize 44. A time of zero means no news of that.
             if (*(long*)info != 0)
             {
-                using var texture = resourcePtr.QueryInterface(Dxgi.IidTexture2D);
-                Keep(texture.Pointer);
+                using var texture = resourcePtr.As<ID3D11Texture2D>();
+                Keep(texture.Value, texture.Pointer);
                 NoteChanges(*(uint*)(info + 40));
                 _pending = true;
             }
@@ -627,16 +614,16 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
         finally
         {
-            ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationReleaseFrame))(_duplication.Pointer);
+            _ = _duplication.Value.ReleaseFrame();
         }
     }
 
     // D3D11_TEXTURE2D_DESC: Width 0, Height 4, MipLevels 8, ArraySize 12, Format 16, SampleDesc.Count 20, .Quality 24,
     // Usage 28, BindFlags 32, CPUAccessFlags 36, MiscFlags 40; 44 bytes.
-    private void Keep(void* texture)
+    private void Keep(ID3D11Texture2D texture, void* pointer)
     {
         var description = stackalloc uint[11];
-        ((delegate* unmanaged[Stdcall]<void*, uint*, void>)Com.Slot(texture, Dxgi.Texture2DGetDesc))(texture, description);
+        texture.GetDesc(description);
         if (description[4] != Dxgi.FormatB8G8R8A8)
         {
             throw new MediaToolkitNetException(BackendName, $"the desktop image has the DXGI format {description[4]}, not BGRA", 0);
@@ -644,8 +631,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
         EnsureStaging(description);
         _size = new Size((int)description[0], (int)description[1]);
-        ((delegate* unmanaged[Stdcall]<void*, void*, void*, void>)Com.Slot(_context.Pointer, Dxgi.ContextCopyResource))(
-            _context.Pointer, _staging.Pointer, texture);
+        _context.Value.CopyResource(_staging.Pointer, pointer);
     }
 
     // DXGI_OUTDUPL_MOVE_RECT: POINT SourcePoint 0, RECT DestinationRect 8; 24 bytes. RECT: left, top, right, bottom.
@@ -675,9 +661,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         {
             uint bytes;
             HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFrameMoveRects))(
-                    _duplication.Pointer, (uint)_metadata.Length, data, &bytes),
-                "IDXGIOutputDuplication::GetFrameMoveRects");
+                _duplication.Value.GetFrameMoveRects((uint)_metadata.Length, data, &bytes), "IDXGIOutputDuplication::GetFrameMoveRects");
             moves = new DesktopMove[bytes / 24];
             for (var i = 0; i < moves.Length; i++)
             {
@@ -686,9 +670,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             }
 
             HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int>)Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFrameDirtyRects))(
-                    _duplication.Pointer, (uint)_metadata.Length, data, &bytes),
-                "IDXGIOutputDuplication::GetFrameDirtyRects");
+                _duplication.Value.GetFrameDirtyRects((uint)_metadata.Length, data, &bytes), "IDXGIOutputDuplication::GetFrameDirtyRects");
             dirty = new Rectangle[bytes / 16];
             for (var i = 0; i < dirty.Length; i++)
             {
@@ -721,9 +703,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             fixed (byte* data = shape)
             {
                 HResult.ThrowIfFailed(
-                    ((delegate* unmanaged[Stdcall]<void*, uint, byte*, uint*, int*, int>)
-                        Com.Slot(_duplication.Pointer, Dxgi.DuplicationGetFramePointerShape))(
-                        _duplication.Pointer, shapeSize, data, &required, description),
+                    _duplication.Value.GetFramePointerShape(shapeSize, data, &required, description),
                     "IDXGIOutputDuplication::GetFramePointerShape");
             }
 
@@ -753,10 +733,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     private void Deliver(TimeSpan timestamp, VideoFrameHandler handler)
     {
         var mapped = stackalloc byte[16];
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, uint, byte*, int>)Com.Slot(_context.Pointer, Dxgi.ContextMap))(
-                _context.Pointer, _staging.Pointer, 0, Dxgi.MapRead, 0, mapped),
-            "ID3D11DeviceContext::Map");
+        HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
         try
         {
             var data = *(byte**)mapped;
@@ -789,8 +766,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
         finally
         {
-            ((delegate* unmanaged[Stdcall]<void*, void*, uint, void>)Com.Slot(_context.Pointer, Dxgi.ContextUnmap))(
-                _context.Pointer, _staging.Pointer, 0);
+            _context.Value.Unmap(_staging.Pointer, 0);
         }
     }
 
@@ -817,6 +793,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
 
         _staging.Dispose();
+        _staging = default;
         var description = stackalloc uint[11];
         for (var i = 0; i < 11; i++)
         {
@@ -833,11 +810,8 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         description[10] = 0; // MiscFlags
 
         void* staging;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, void*, void**, int>)Com.Slot(_device.Pointer, Dxgi.DeviceCreateTexture2D))(
-                _device.Pointer, description, null, &staging),
-            "ID3D11Device::CreateTexture2D");
-        _staging = new ComPtr(staging);
+        HResult.ThrowIfFailed(_device.Value.CreateTexture2D(description, null, &staging), "ID3D11Device::CreateTexture2D");
+        _staging = ComRef<ID3D11Texture2D>.Adopt(staging);
         _stagingWidth = source[0];
         _stagingHeight = source[1];
     }

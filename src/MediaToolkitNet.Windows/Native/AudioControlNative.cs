@@ -11,28 +11,14 @@ using MediaToolkitNet.Interop.Com;
 namespace MediaToolkitNet.Windows.Native;
 
 /// <summary>
-/// IIDs and vtable slots of the audio control interfaces, counted from the vtbl structs in <c>endpointvolume.h</c>,
-/// <c>audiopolicy.h</c>, <c>audioclient.h</c> and <c>mmdeviceapi.h</c>, and of the DirectShow camera controls from
-/// <c>strmif.h</c>.
+/// IIDs of the two callback interfaces this library implements, from <c>endpointvolume.h</c> and <c>mmdeviceapi.h</c>.
+/// The interfaces it calls are declared in <c>AudioControlInterfaces.cs</c>.
 /// </summary>
 internal static class AudioIids
 {
     public static readonly Guid EndpointVolumeCallback = new("657804FA-D6AD-4496-8A60-352752AF4F89");
 
     public static readonly Guid NotificationClient = new("7991EEC9-7E89-4D85-8390-6C703CEC60C0");
-
-    public static readonly Guid CameraControl = new("C6E13370-30AC-11d0-A18C-00A0C9118956");
-
-    public static readonly Guid VideoProcAmp = new("C6E13360-30AC-11d0-A18C-00A0C9118956");
-}
-
-/// <summary>Vtable slots, each counting every method of every base interface.</summary>
-internal static class AudioSlots
-{
-    // IAMCameraControl and IAMVideoProcAmp
-    public const int CameraGetRange = 3;
-    public const int CameraSet = 4;
-    public const int CameraGet = 5;
 }
 
 /// <summary>

@@ -41,30 +41,16 @@ internal struct PropVariant
 }
 
 /// <summary>
-/// The shell's two doors to a file, its picture and its properties. IIDs and slots from <c>shobjidl_core.h</c> and
-/// <c>propsys.h</c>.
+/// The shell's two doors to a file, its picture and its properties, with the functions that make their objects.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static unsafe partial class Shell
 {
-    public static readonly Guid IidImageFactory = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
-    public static readonly Guid IidPropertyStore = new("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99");
-
-    public static readonly Guid IidPropertyDescription = new("6f79d558-3e96-4549-a1d1-7d75d2288814");
-
-    // IShellItemImageFactory: GetImage 3. IPropertyStore: GetCount 3, GetAt 4, GetValue 5, SetValue 6, Commit 7.
-    // IPropertyDescription: GetTypeFlags 8. PDTF_ISINNATE: worked out from the file, not set.
-    public const int DescriptionGetTypeFlags = 8;
+    // PDTF_ISINNATE: worked out from the file, not set.
     public const int Innate = 0x2;
 
     [LibraryImport("propsys.dll")]
     public static partial int PSGetPropertyDescription(PropertyKey* key, Guid* iid, void** description);
-    public const int ImageFactoryGetImage = 3;
-    public const int StoreGetCount = 3;
-    public const int StoreGetAt = 4;
-    public const int StoreGetValue = 5;
-    public const int StoreSetValue = 6;
-    public const int StoreCommit = 7;
 
     // SIIGBF_THUMBNAILONLY; GPS_DEFAULT and GPS_READWRITE.
     public const int ThumbnailOnly = 0x8;

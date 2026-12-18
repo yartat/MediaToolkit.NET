@@ -122,8 +122,7 @@ public sealed unsafe class CameraControls
         }
 
         int min, max, step, def, caps;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, int, int*, int*, int*, int*, int*, int>)Com.Slot(control.Pointer, AudioSlots.CameraGetRange))(
-            control.Pointer, id, &min, &max, &step, &def, &caps);
+        var hr = control.GetRange(id, &min, &max, &step, &def, &caps);
         return HResult.Failed(hr)
             ? null
             : new CameraPropertyRange(min, max, step, def, (caps & FlagsAuto) != 0, (caps & FlagsManual) != 0);
@@ -139,8 +138,7 @@ public sealed unsafe class CameraControls
         }
 
         int value, flags;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, int, int*, int*, int>)Com.Slot(control.Pointer, AudioSlots.CameraGet))(
-            control.Pointer, id, &value, &flags);
+        var hr = control.Get(id, &value, &flags);
         return HResult.Failed(hr) ? null : new CameraPropertyValue(value, (flags & FlagsAuto) != 0);
     }
 
@@ -163,38 +161,64 @@ public sealed unsafe class CameraControls
 
         using var control = Open(property, out var id);
 
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int, int, int, int>)Com.Slot(control.Pointer, AudioSlots.CameraSet))(
-                control.Pointer, id, value, automatic ? FlagsAuto : FlagsManual),
-            $"set {property}");
+        HResult.ThrowIfFailed(control.Set(id, value, automatic ? FlagsAuto : FlagsManual), $"set {property}");
     }
 
-    // The control interface that owns the property, queried from the source, or null when the source lacks it.
-    private ComPtr Open(CameraProperty property, out int id)
+    // The control interface that owns the property, queried from the source, or empty when the source lacks it.
+    private Control Open(CameraProperty property, out int id)
     {
-        var (iid, number) = property switch
+        var (camera, number) = property switch
         {
-            CameraProperty.Pan => (AudioIids.CameraControl, 0),
-            CameraProperty.Tilt => (AudioIids.CameraControl, 1),
-            CameraProperty.Roll => (AudioIids.CameraControl, 2),
-            CameraProperty.Zoom => (AudioIids.CameraControl, 3),
-            CameraProperty.Exposure => (AudioIids.CameraControl, 4),
-            CameraProperty.Iris => (AudioIids.CameraControl, 5),
-            CameraProperty.Focus => (AudioIids.CameraControl, 6),
-            CameraProperty.Brightness => (AudioIids.VideoProcAmp, 0),
-            CameraProperty.Contrast => (AudioIids.VideoProcAmp, 1),
-            CameraProperty.Hue => (AudioIids.VideoProcAmp, 2),
-            CameraProperty.Saturation => (AudioIids.VideoProcAmp, 3),
-            CameraProperty.Sharpness => (AudioIids.VideoProcAmp, 4),
-            CameraProperty.Gamma => (AudioIids.VideoProcAmp, 5),
-            CameraProperty.ColorEnable => (AudioIids.VideoProcAmp, 6),
-            CameraProperty.WhiteBalance => (AudioIids.VideoProcAmp, 7),
-            CameraProperty.BacklightCompensation => (AudioIids.VideoProcAmp, 8),
-            CameraProperty.Gain => (AudioIids.VideoProcAmp, 9),
+            CameraProperty.Pan => (true, 0),
+            CameraProperty.Tilt => (true, 1),
+            CameraProperty.Roll => (true, 2),
+            CameraProperty.Zoom => (true, 3),
+            CameraProperty.Exposure => (true, 4),
+            CameraProperty.Iris => (true, 5),
+            CameraProperty.Focus => (true, 6),
+            CameraProperty.Brightness => (false, 0),
+            CameraProperty.Contrast => (false, 1),
+            CameraProperty.Hue => (false, 2),
+            CameraProperty.Saturation => (false, 3),
+            CameraProperty.Sharpness => (false, 4),
+            CameraProperty.Gamma => (false, 5),
+            CameraProperty.ColorEnable => (false, 6),
+            CameraProperty.WhiteBalance => (false, 7),
+            CameraProperty.BacklightCompensation => (false, 8),
+            CameraProperty.Gain => (false, 9),
             _ => throw new ArgumentOutOfRangeException(nameof(property)),
         };
 
         id = number;
-        return HResult.Succeeded(Com.QueryInterface(_source, iid, out var control)) ? new ComPtr(control) : default;
+        var iid = camera ? typeof(IAMCameraControl).GUID : typeof(IAMVideoProcAmp).GUID;
+        if (HResult.Failed(Com.QueryInterface(_source, iid, out var raw)))
+        {
+            return default;
+        }
+
+        return camera
+            ? new Control(ComRef<IAMCameraControl>.Adopt(raw), default)
+            : new Control(default, ComRef<IAMVideoProcAmp>.Adopt(raw));
+    }
+
+    // IAMCameraControl and IAMVideoProcAmp have the same three methods, so one of them stands for either.
+    private readonly struct Control(ComRef<IAMCameraControl> camera, ComRef<IAMVideoProcAmp> procAmp) : IDisposable
+    {
+        public bool IsNull => camera.IsNull && procAmp.IsNull;
+
+        public int GetRange(int id, int* min, int* max, int* step, int* def, int* caps) =>
+            camera.IsNull ? procAmp.Value.GetRange(id, min, max, step, def, caps) : camera.Value.GetRange(id, min, max, step, def, caps);
+
+        public int Get(int id, int* value, int* flags) =>
+            camera.IsNull ? procAmp.Value.Get(id, value, flags) : camera.Value.Get(id, value, flags);
+
+        public int Set(int id, int value, int flags) =>
+            camera.IsNull ? procAmp.Value.Set(id, value, flags) : camera.Value.Set(id, value, flags);
+
+        public void Dispose()
+        {
+            camera.Dispose();
+            procAmp.Dispose();
+        }
     }
 }
