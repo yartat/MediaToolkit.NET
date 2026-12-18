@@ -21,6 +21,9 @@ public class WasapiStreamOptionsTests
     // AUDCLNT_E_RAW_MODE_UNSUPPORTED: the driver has no raw mode.
     private const int RawModeUnsupported = unchecked((int)0x88890102);
 
+    // AUDCLNT_E_WRONG_ENDPOINT_TYPE.
+    private const long WrongEndpointType = unchecked((int)0x88890003);
+
     private readonly Xunit.Abstractions.ITestOutputHelper _output;
 
     public WasapiStreamOptionsTests(Xunit.Abstractions.ITestOutputHelper output) => _output = output;
@@ -111,6 +114,37 @@ public class WasapiStreamOptionsTests
         capture.Stop();
 
         samples.Should().BeGreaterThan(capture.Format.SampleRate / 4);
+    }
+
+    [LowLatencyFact]
+    public void AStreamThatOptsOutOfDuckingOpensAndPlaysOnTheSessionOfThisProcess()
+    {
+        using var renderer = new WasapiRenderer(
+            AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Communications, DisableDucking: true));
+
+        PlaySilence(renderer);
+        var sessions = AudioSession.GetAll();
+        try
+        {
+            sessions.Should().Contain(s => s.ProcessId == Environment.ProcessId);
+        }
+        finally
+        {
+            foreach (var session in sessions)
+            {
+                session.Dispose();
+            }
+        }
+    }
+
+    [LowLatencyFact]
+    public void AMicrophoneRefusesToOptOutOfDuckingBecauseOnlyPlaybackIsDucked()
+    {
+        var open = () => new WasapiCapture(AudioCaptureSettings.Default, options: new WasapiStreamOptions(DisableDucking: true));
+
+        open.Should().Throw<MediaToolkitNetException>()
+            .Where(e => e.NativeCode == WrongEndpointType)
+            .WithMessage("*SetDuckingPreference*");
     }
 
     [LowLatencyFact]

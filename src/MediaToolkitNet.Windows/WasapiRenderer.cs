@@ -98,6 +98,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
                 _period = new byte[PeriodFrames * _blockAlign];
             }
 
+            WasapiStreams.OptOutOfDucking(_client.Pointer, options);
             _clock = WasapiStreams.OpenClock(_client.Pointer);
 
             HResult.ThrowIfFailed(

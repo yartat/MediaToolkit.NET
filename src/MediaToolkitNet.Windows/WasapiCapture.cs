@@ -94,6 +94,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 Format = Configure(settings);
             }
 
+            WasapiStreams.OptOutOfDucking(_client.Pointer, options);
             HResult.ThrowIfFailed(
                 Wasapi.GetService(_client.Pointer, WinGuids.IAudioCaptureClient, out var capture),
                 "IAudioClient::GetService(IAudioCaptureClient)");

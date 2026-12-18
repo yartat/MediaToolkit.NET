@@ -753,6 +753,8 @@ and the rest), which decides the effects and the ducking Windows applies, and `R
 driver's own processing. A driver without a raw mode refuses to open the stream with `AUDCLNT_E_RAW_MODE_UNSUPPORTED`, and nothing
 is opened without it. Windows also refuses a category in the wrong direction when the stream is opened: playback does not take the
 three speech categories of microphones, and capture does not take `Alerts`, `SoundEffects`, `GameEffects`, `GameMedia` or `Movie`.
+`DisableDucking` opts a playback stream out of the lowering Windows applies to other sounds when a call starts (if the user has
+asked for it); it is sent to the stream's session once the stream is open, and a capture stream refuses it.
 
 ```csharp
 var options = new WasapiStreamOptions(AudioStreamCategory.Communications);

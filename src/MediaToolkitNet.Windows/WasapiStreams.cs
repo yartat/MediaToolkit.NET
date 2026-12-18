@@ -142,7 +142,7 @@ internal static unsafe class WasapiStreams
     /// <summary>Tells Windows what the stream is for. It must come before <c>Initialize</c>; the defaults send nothing.</summary>
     public static void SetOptions(void* client, WasapiStreamOptions options)
     {
-        if (options == default)
+        if (options.Category == AudioStreamCategory.Other && !options.Raw)
         {
             return;
         }
@@ -162,6 +162,28 @@ internal static unsafe class WasapiStreams
         HResult.ThrowIfFailed(
             ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(client2.Pointer, Client2SetClientProperties))(client2.Pointer, properties),
             $"IAudioClient2::SetClientProperties (category {options.Category}, raw {options.Raw})");
+    }
+
+    // IID_IAudioSessionControl; IAudioSessionControl2 is AudioIids.SessionControl2, whose SetDuckingPreference is slot 16
+    // (IAudioSessionControl is 3 to 11, then GetSessionIdentifier 12, GetSessionInstanceIdentifier 13, GetProcessId 14,
+    // IsSystemSoundsSession 15).
+    private static readonly Guid SessionControl = new("F4B1A599-7266-4319-A8CA-E70ACB11E8CD");
+    private const int SessionSetDuckingPreference = 16;
+
+    /// <summary>Opts the session of an initialised client out of ducking, when <paramref name="options"/> ask for it.</summary>
+    public static void OptOutOfDucking(void* client, WasapiStreamOptions options)
+    {
+        if (!options.DisableDucking)
+        {
+            return;
+        }
+
+        HResult.ThrowIfFailed(Wasapi.GetService(client, SessionControl, out var service), "IAudioClient::GetService(IAudioSessionControl)");
+        using var control = new ComPtr(service);
+        using var control2 = control.QueryInterface(AudioIids.SessionControl2);
+        HResult.ThrowIfFailed(
+            ((delegate* unmanaged[Stdcall]<void*, int, int>)Com.Slot(control2.Pointer, SessionSetDuckingPreference))(control2.Pointer, 1),
+            "IAudioSessionControl2::SetDuckingPreference");
     }
 
     /// <summary>The IAudioClock of an initialised client.</summary>

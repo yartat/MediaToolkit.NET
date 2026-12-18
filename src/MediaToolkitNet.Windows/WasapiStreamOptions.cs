@@ -60,4 +60,11 @@ public enum AudioStreamCategory
 /// Asks for the signal without the driver's own processing (equalisers, loudness, echo cancellation). A driver that has no raw
 /// mode refuses to open the stream with <c>AUDCLNT_E_RAW_MODE_UNSUPPORTED</c> (code 0x88890102); nothing is opened without it.
 /// </param>
-public readonly record struct WasapiStreamOptions(AudioStreamCategory Category = AudioStreamCategory.Other, bool Raw = false);
+/// <param name="DisableDucking">
+/// Opts the stream out of the attenuation Windows gives it when a call starts and the user has asked for other sounds to be
+/// lowered (<c>IAudioSessionControl2::SetDuckingPreference</c>). It is sent once the stream is open, to the session of this stream,
+/// and whether Windows then leaves the sound alone depends on the user's own setting, which this library does not change. Only
+/// playback is ducked: a capture stream refuses it with <c>AUDCLNT_E_WRONG_ENDPOINT_TYPE</c> (code 0x88890003).
+/// </param>
+public readonly record struct WasapiStreamOptions(
+    AudioStreamCategory Category = AudioStreamCategory.Other, bool Raw = false, bool DisableDucking = false);

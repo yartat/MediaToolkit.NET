@@ -21,7 +21,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Low latency (`IAudioClient3`) | yes | `WasapiMode.LowLatencyShared`, `GetEnginePeriods`; mix format only |
 | Stream position and clock (`IAudioClock`) | yes | `WasapiRenderer.Position` and `Latency`; capture gives no device position |
 | Stream categories and raw mode | yes | `WasapiStreamOptions` on `WasapiRenderer` and `WasapiCapture`; what they change in the sound is not measured |
-| Ducking (`IAudioSessionControl2::SetDuckingPreference`) | no | |
+| Opting out of ducking (`IAudioSessionControl2::SetDuckingPreference`) | yes | `WasapiStreamOptions.DisableDucking`, playback only; that Windows then leaves the sound alone is not heard |
 | Capture effects (echo and noise suppression) | no | |
 | Spatial sound (`ISpatialAudioClient`) | no | |
 | XAudio2, MIDI | no | |
