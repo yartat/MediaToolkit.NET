@@ -30,9 +30,9 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 {
     private readonly EventWaitHandle _bufferReady = new(false, EventResetMode.AutoReset);
 
-    private ComPtr _device;
-    private ComPtr _client;
-    private ComPtr _render;
+    private ComRef<IMMDevice> _device;
+    private ComRef<IAudioClient> _client;
+    private ComRef<IAudioRenderClient> _render;
     private uint _bufferFrames;
     private int _blockAlign;
     private bool _running;
@@ -42,7 +42,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
     private byte[] _period = [];
     private int _staged;
     private bool _primed;
-    private ComPtr _clock;
+    private ComRef<IAudioClock> _clock;
     private ulong _submitted;
 
     // Since the start, or the last stop: the frames Write has taken, and those the device's clock counts that are not theirs.
@@ -75,15 +75,13 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         {
             _device = WasapiDeviceEnumerator.OpenDevice(settings.Device, DataFlow.Render);
 
-            HResult.ThrowIfFailed(
-                Wasapi.Activate(_device.Pointer, WinGuids.IAudioClient, out var client), "IMMDevice::Activate(IAudioClient)");
-            _client = new ComPtr(client);
-            WasapiStreams.SetOptions(_client.Pointer, options);
+            HResult.ThrowIfFailed(Wasapi.Activate(_device.Value, out _client), "IMMDevice::Activate(IAudioClient)");
+            WasapiStreams.SetOptions(_client.Value, options);
 
             if (mode == WasapiMode.Shared)
             {
                 Format = Configure(settings);
-                PeriodFrames = WasapiStreams.SharedPeriod(_client.Pointer, Format.SampleRate);
+                PeriodFrames = WasapiStreams.SharedPeriod(_client.Value, Format.SampleRate);
             }
             else if (mode == WasapiMode.LowLatencyShared)
             {
@@ -92,21 +90,18 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             else
             {
                 PeriodFrames = WasapiStreams.InitializeExclusive(
-                    _device.Pointer, ref _client, settings.Format, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle(), options);
+                    _device.Value, ref _client, settings.Format, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle(), options);
                 Format = settings.Format;
                 _blockAlign = Format.Channels * Format.SampleFormat.BytesPerSample();
                 _period = new byte[PeriodFrames * _blockAlign];
             }
 
-            WasapiStreams.OptOutOfDucking(_client.Pointer, options);
-            _clock = WasapiStreams.OpenClock(_client.Pointer);
+            WasapiStreams.OptOutOfDucking(_client.Value, options);
+            _clock = WasapiStreams.OpenClock(_client.Value);
 
-            HResult.ThrowIfFailed(
-                Wasapi.GetService(_client.Pointer, WinGuids.IAudioRenderClient, out var render),
-                "IAudioClient::GetService(IAudioRenderClient)");
-            _render = new ComPtr(render);
+            HResult.ThrowIfFailed(Wasapi.GetService(_client.Value, out _render), "IAudioClient::GetService(IAudioRenderClient)");
 
-            HResult.ThrowIfFailed(Wasapi.GetBufferSize(_client.Pointer, out _bufferFrames), "IAudioClient::GetBufferSize");
+            HResult.ThrowIfFailed(Wasapi.GetBufferSize(_client.Value, out _bufferFrames), "IAudioClient::GetBufferSize");
         }
         catch
         {
@@ -165,7 +160,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
     private ulong PlayedOfWritten()
     {
-        var played = WasapiStreams.PlayedFrames(_clock.Pointer, Format.SampleRate);
+        var played = WasapiStreams.PlayedFrames(_clock.Value, Format.SampleRate);
         var beforeGap = Volatile.Read(ref _beforeGap);
         var others = Volatile.Read(ref _notWritten);
         var theirs = played <= others ? 0 : played - others;
@@ -181,7 +176,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         // convert to it, so fall back to the mix format when the request is
         // rejected.
         WaveFormatEx* closest = null;
-        var hr = Wasapi.IsFormatSupported(_client.Pointer, AudioShareMode.Shared, &requested, &closest);
+        var hr = Wasapi.IsFormatSupported(_client.Value, AudioShareMode.Shared, &requested, &closest);
         WaveFormatEx* mixFormat = null;
 
         try
@@ -194,7 +189,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
                 }
                 else
                 {
-                    HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Pointer, out mixFormat), "IAudioClient::GetMixFormat");
+                    HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Value, out mixFormat), "IAudioClient::GetMixFormat");
                     chosen = *mixFormat;
                 }
             }
@@ -206,7 +201,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             var source = mixFormat is not null ? mixFormat : closest is not null ? closest : &chosen;
             HResult.ThrowIfFailed(
                 Wasapi.Initialize(
-                    _client.Pointer,
+                    _client.Value,
                     AudioShareMode.Shared,
                     Wasapi.StreamFlagsEventCallback | Wasapi.StreamFlagsAutoConvertPcm | Wasapi.StreamFlagsSrcDefaultQuality,
                     duration.Ticks,
@@ -215,7 +210,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
                 "IAudioClient::Initialize");
 
             HResult.ThrowIfFailed(
-                Wasapi.SetEventHandle(_client.Pointer, _bufferReady.SafeWaitHandle.DangerousGetHandle()),
+                _client.Value.SetEventHandle(_bufferReady.SafeWaitHandle.DangerousGetHandle()),
                 "IAudioClient::SetEventHandle");
 
             var format = Wasapi.ReadFormat(source);
@@ -238,7 +233,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
     private AudioFormat ConfigureLowLatency(AudioCaptureSettings settings)
     {
-        HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Pointer, out var mix), "IAudioClient::GetMixFormat");
+        HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Value, out var mix), "IAudioClient::GetMixFormat");
         try
         {
             var format = Wasapi.ReadFormat(mix);
@@ -252,7 +247,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             }
 
             PeriodFrames = WasapiStreams.InitializeLowLatency(
-                _client.Pointer, mix, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle());
+                _client.Value, mix, settings.BufferDuration, _bufferReady.SafeWaitHandle.DangerousGetHandle());
             _blockAlign = mix->BlockAlign;
             return format;
         }
@@ -274,16 +269,16 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         if (Mode == WasapiMode.Exclusive && !_primed)
         {
             // The device plays its first buffer as soon as it starts: give it silence rather than whatever is there.
-            HResult.ThrowIfFailed(Wasapi.GetRenderBuffer(_render.Pointer, _bufferFrames, out _), "IAudioRenderClient::GetBuffer");
+            HResult.ThrowIfFailed(Wasapi.GetRenderBuffer(_render.Value, _bufferFrames, out _), "IAudioRenderClient::GetBuffer");
             HResult.ThrowIfFailed(
-                Wasapi.ReleaseRenderBuffer(_render.Pointer, _bufferFrames, Wasapi.BufferFlagsSilent),
+                _render.Value.ReleaseBuffer(_bufferFrames, Wasapi.BufferFlagsSilent),
                 "IAudioRenderClient::ReleaseBuffer");
             _primed = true;
             _submitted += _bufferFrames;
             _notWritten += _bufferFrames;
         }
 
-        HResult.ThrowIfFailed(Wasapi.Start(_client.Pointer), "IAudioClient::Start");
+        HResult.ThrowIfFailed(_client.Value.Start(), "IAudioClient::Start");
         _running = true;
     }
 
@@ -296,8 +291,8 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         }
 
         _running = false;
-        HResult.ThrowIfFailed(Wasapi.Stop(_client.Pointer), "IAudioClient::Stop");
-        HResult.ThrowIfFailed(Wasapi.Reset(_client.Pointer), "IAudioClient::Reset");
+        HResult.ThrowIfFailed(_client.Value.Stop(), "IAudioClient::Stop");
+        HResult.ThrowIfFailed(_client.Value.Reset(), "IAudioClient::Reset");
         _primed = false;
         _staged = 0;
         _submitted = 0;
@@ -348,12 +343,12 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
             var frames = (uint)Math.Min(free, pending);
             HResult.ThrowIfFailed(
-                Wasapi.GetRenderBuffer(_render.Pointer, frames, out var destination), "IAudioRenderClient::GetBuffer");
+                Wasapi.GetRenderBuffer(_render.Value, frames, out var destination), "IAudioRenderClient::GetBuffer");
 
             var bytes = (int)frames * _blockAlign;
             interleaved.Slice(offset, bytes).CopyTo(new Span<byte>(destination, bytes));
             HResult.ThrowIfFailed(
-                Wasapi.ReleaseRenderBuffer(_render.Pointer, frames, 0), "IAudioRenderClient::ReleaseBuffer");
+                _render.Value.ReleaseBuffer(frames, 0), "IAudioRenderClient::ReleaseBuffer");
 
             Volatile.Write(ref _written, _written + frames);
             offset += bytes;
@@ -403,7 +398,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             // A clock past everything given means the device ran without data; what is given now comes after that.
             if (_running)
             {
-                _submitted = Math.Max(_submitted, WasapiStreams.PlayedFrames(_clock.Pointer, Format.SampleRate));
+                _submitted = Math.Max(_submitted, WasapiStreams.PlayedFrames(_clock.Value, Format.SampleRate));
             }
 
             var others = _submitted - _given;
@@ -417,10 +412,10 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
         }
 
         HResult.ThrowIfFailed(
-            Wasapi.GetRenderBuffer(_render.Pointer, _bufferFrames, out var destination), "IAudioRenderClient::GetBuffer");
+            Wasapi.GetRenderBuffer(_render.Value, _bufferFrames, out var destination), "IAudioRenderClient::GetBuffer");
         _period.CopyTo(new Span<byte>(destination, _period.Length));
         HResult.ThrowIfFailed(
-            Wasapi.ReleaseRenderBuffer(_render.Pointer, _bufferFrames, 0), "IAudioRenderClient::ReleaseBuffer");
+            _render.Value.ReleaseBuffer(_bufferFrames, 0), "IAudioRenderClient::ReleaseBuffer");
         _primed = true;
         _staged = 0;
         _submitted += _bufferFrames;
@@ -459,7 +454,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
             // stopping then would cut off the end. Silence follows until the clock has passed the last of what was written.
             var end = _submitted;
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            while (WasapiStreams.PlayedFrames(_clock.Pointer, Format.SampleRate) < end)
+            while (WasapiStreams.PlayedFrames(_clock.Value, Format.SampleRate) < end)
             {
                 if (clock.Elapsed > TimeSpan.FromSeconds(5))
                 {
@@ -501,7 +496,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
     private uint FreeFrames()
     {
-        HResult.ThrowIfFailed(Wasapi.GetCurrentPadding(_client.Pointer, out var padding), "IAudioClient::GetCurrentPadding");
+        HResult.ThrowIfFailed(Wasapi.GetCurrentPadding(_client.Value, out var padding), "IAudioClient::GetCurrentPadding");
         return _bufferFrames > padding ? _bufferFrames - padding : 0;
     }
 
@@ -517,7 +512,7 @@ public sealed unsafe class WasapiRenderer : IAudioRenderer
 
         if (_running && !_client.IsNull)
         {
-            Wasapi.Stop(_client.Pointer);
+            _client.Value.Stop();
             _running = false;
         }
 

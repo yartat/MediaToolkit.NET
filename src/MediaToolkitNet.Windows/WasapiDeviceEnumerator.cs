@@ -26,12 +26,12 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
 
         if ((kind & MediaDeviceKind.AudioRender) != 0)
         {
-            Collect(enumerator.Pointer, DataFlow.Render, MediaDeviceKind.AudioRender, result);
+            Collect(enumerator.Value, DataFlow.Render, MediaDeviceKind.AudioRender, result);
         }
 
         if ((kind & MediaDeviceKind.AudioCapture) != 0)
         {
-            Collect(enumerator.Pointer, DataFlow.Capture, MediaDeviceKind.AudioCapture, result);
+            Collect(enumerator.Value, DataFlow.Capture, MediaDeviceKind.AudioCapture, result);
         }
 
         return result;
@@ -48,19 +48,14 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
         };
 
         using var enumerator = Wasapi.CreateDeviceEnumerator();
-        if (HResult.Failed(
-                Wasapi.GetDefaultAudioEndpoint(enumerator.Pointer, flow, DeviceRole.Multimedia, out var device)))
+        if (HResult.Failed(Wasapi.GetDefaultAudioEndpoint(enumerator.Value, flow, DeviceRole.Multimedia, out var device)))
         {
             return null;
         }
 
-        try
+        using (device)
         {
-            return Describe(device, kind, isDefault: true);
-        }
-        finally
-        {
-            Com.Release(device);
+            return Describe(device.Value, kind, isDefault: true);
         }
     }
 
@@ -68,24 +63,23 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
     /// Opens an <c>IMMDevice</c> by id, or the platform default when
     /// <paramref name="device"/> is <see langword="null"/>.
     /// </summary>
-    public static ComPtr OpenDevice(MediaDevice? device, DataFlow flow)
+    internal static ComRef<IMMDevice> OpenDevice(MediaDevice? device, DataFlow flow)
     {
         using var enumerator = Wasapi.CreateDeviceEnumerator();
 
-        void* result;
+        ComRef<IMMDevice> result;
         if (device is null)
         {
             HResult.ThrowIfFailed(
-                Wasapi.GetDefaultAudioEndpoint(enumerator.Pointer, flow, DeviceRole.Multimedia, out result),
+                Wasapi.GetDefaultAudioEndpoint(enumerator.Value, flow, DeviceRole.Multimedia, out result),
                 "IMMDeviceEnumerator::GetDefaultAudioEndpoint");
         }
         else
         {
-            HResult.ThrowIfFailed(
-                Wasapi.GetDevice(enumerator.Pointer, device.Id, out result), "IMMDeviceEnumerator::GetDevice");
+            HResult.ThrowIfFailed(Wasapi.GetDevice(enumerator.Value, device.Id, out result), "IMMDeviceEnumerator::GetDevice");
         }
 
-        return new ComPtr(result);
+        return result;
     }
 
     /// <summary>The format the Windows audio engine mixes in for an endpoint.</summary>
@@ -95,16 +89,18 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
     {
         Ole32.Initialize();
         using var endpoint = OpenDevice(device, flow);
-        HResult.ThrowIfFailed(Wasapi.Activate(endpoint.Pointer, WinGuids.IAudioClient, out var raw), "IMMDevice::Activate(IAudioClient)");
-        using var client = new ComPtr(raw);
-        HResult.ThrowIfFailed(Wasapi.GetMixFormat(client.Pointer, out var mix), "IAudioClient::GetMixFormat");
-        try
+        HResult.ThrowIfFailed(Wasapi.Activate<IAudioClient>(endpoint.Value, out var client), "IMMDevice::Activate(IAudioClient)");
+        using (client)
         {
-            return Wasapi.ReadFormat(mix);
-        }
-        finally
-        {
-            Ole32.CoTaskMemFree(mix);
+            HResult.ThrowIfFailed(Wasapi.GetMixFormat(client.Value, out var mix), "IAudioClient::GetMixFormat");
+            try
+            {
+                return Wasapi.ReadFormat(mix);
+            }
+            finally
+            {
+                Ole32.CoTaskMemFree(mix);
+            }
         }
     }
 
@@ -117,16 +113,18 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
     {
         Ole32.Initialize();
         using var endpoint = OpenDevice(device, flow);
-        HResult.ThrowIfFailed(Wasapi.Activate(endpoint.Pointer, WinGuids.IAudioClient, out var raw), "IMMDevice::Activate(IAudioClient)");
-        using var client = new ComPtr(raw);
-        HResult.ThrowIfFailed(Wasapi.GetMixFormat(client.Pointer, out var mix), "IAudioClient::GetMixFormat");
-        try
+        HResult.ThrowIfFailed(Wasapi.Activate<IAudioClient>(endpoint.Value, out var client), "IMMDevice::Activate(IAudioClient)");
+        using (client)
         {
-            return WasapiStreams.EnginePeriods(client.Pointer, mix);
-        }
-        finally
-        {
-            Ole32.CoTaskMemFree(mix);
+            HResult.ThrowIfFailed(Wasapi.GetMixFormat(client.Value, out var mix), "IAudioClient::GetMixFormat");
+            try
+            {
+                return WasapiStreams.EnginePeriods(client.Value, mix);
+            }
+            finally
+            {
+                Ole32.CoTaskMemFree(mix);
+            }
         }
     }
 
@@ -139,63 +137,49 @@ public sealed unsafe class WasapiDeviceEnumerator : IMediaDeviceEnumerator
     {
         Ole32.Initialize();
         using var endpoint = OpenDevice(device, flow);
-        HResult.ThrowIfFailed(Wasapi.Activate(endpoint.Pointer, WinGuids.IAudioClient, out var raw), "IMMDevice::Activate(IAudioClient)");
-        using var client = new ComPtr(raw);
-        return WasapiStreams.TryExclusiveFormat(client.Pointer, format, out _);
+        HResult.ThrowIfFailed(Wasapi.Activate<IAudioClient>(endpoint.Value, out var client), "IMMDevice::Activate(IAudioClient)");
+        using (client)
+        {
+            return WasapiStreams.TryExclusiveFormat(client.Value, format, out _);
+        }
     }
 
-    private static void Collect(void* enumerator, DataFlow flow, MediaDeviceKind kind, List<MediaDevice> result)
+    private static void Collect(IMMDeviceEnumerator enumerator, DataFlow flow, MediaDeviceKind kind, List<MediaDevice> result)
     {
         HResult.ThrowIfFailed(
             Wasapi.EnumAudioEndpoints(enumerator, flow, Wasapi.DeviceStateActive, out var collection),
             "IMMDeviceEnumerator::EnumAudioEndpoints");
 
-        try
+        using (collection)
         {
-            HResult.ThrowIfFailed(Wasapi.GetCount(collection, out var count), "IMMDeviceCollection::GetCount");
+            HResult.ThrowIfFailed(Wasapi.GetCount(collection.Value, out var count), "IMMDeviceCollection::GetCount");
 
-            var defaultId = HResult.Succeeded(
-                Wasapi.GetDefaultAudioEndpoint(enumerator, flow, DeviceRole.Multimedia, out var defaultDevice))
-                ? TakeId(defaultDevice)
-                : null;
+            string? defaultId = null;
+            if (HResult.Succeeded(Wasapi.GetDefaultAudioEndpoint(enumerator, flow, DeviceRole.Multimedia, out var defaultDevice)))
+            {
+                using (defaultDevice)
+                {
+                    defaultId = Wasapi.GetId(defaultDevice.Value);
+                }
+            }
 
             for (var i = 0u; i < count; i++)
             {
-                if (HResult.Failed(Wasapi.Item(collection, i, out var device)))
+                if (HResult.Failed(Wasapi.Item(collection.Value, i, out var device)))
                 {
                     continue;
                 }
 
-                try
+                using (device)
                 {
-                    var described = Describe(device, kind, isDefault: false);
+                    var described = Describe(device.Value, kind, isDefault: false);
                     result.Add(described with { IsDefault = described.Id == defaultId });
-                }
-                finally
-                {
-                    Com.Release(device);
                 }
             }
         }
-        finally
-        {
-            Com.Release(collection);
-        }
     }
 
-    private static string? TakeId(void* device)
-    {
-        try
-        {
-            return Wasapi.GetId(device);
-        }
-        finally
-        {
-            Com.Release(device);
-        }
-    }
-
-    private static MediaDevice Describe(void* device, MediaDeviceKind kind, bool isDefault)
+    private static MediaDevice Describe(IMMDevice device, MediaDeviceKind kind, bool isDefault)
     {
         var id = Wasapi.GetId(device) ?? string.Empty;
         var name = Wasapi.GetFriendlyName(device) ?? id;

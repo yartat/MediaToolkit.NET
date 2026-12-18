@@ -17,17 +17,7 @@ namespace MediaToolkitNet.Windows.Native;
 /// </summary>
 internal static class AudioIids
 {
-    public static readonly Guid EndpointVolume = new("5CDF2C82-841E-4546-9722-0CF74078229A");
-
-    public static readonly Guid MeterInformation = new("C02216F6-8C67-4B5B-9D00-D008E73E0064");
-
     public static readonly Guid EndpointVolumeCallback = new("657804FA-D6AD-4496-8A60-352752AF4F89");
-
-    public static readonly Guid SessionManager2 = new("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
-
-    public static readonly Guid SessionControl2 = new("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d");
-
-    public static readonly Guid SimpleAudioVolume = new("87CE5498-68D6-44E5-9215-6DA47EF883D8");
 
     public static readonly Guid NotificationClient = new("7991EEC9-7E89-4D85-8390-6C703CEC60C0");
 
@@ -39,41 +29,6 @@ internal static class AudioIids
 /// <summary>Vtable slots, each counting every method of every base interface.</summary>
 internal static class AudioSlots
 {
-    // IAudioEndpointVolume
-    public const int VolumeRegister = 3;
-    public const int VolumeUnregister = 4;
-    public const int VolumeChannelCount = 5;
-    public const int VolumeSetScalar = 7;
-    public const int VolumeGetScalar = 9;
-    public const int VolumeSetMute = 14;
-    public const int VolumeGetMute = 15;
-
-    // IAudioMeterInformation
-    public const int MeterGetPeak = 3;
-
-    // IAudioSessionManager2
-    public const int ManagerGetSessionEnumerator = 5;
-
-    // IAudioSessionEnumerator
-    public const int EnumeratorGetCount = 3;
-    public const int EnumeratorGetSession = 4;
-
-    // IAudioSessionControl2 (IAudioSessionControl's 3-11 first)
-    public const int SessionGetState = 3;
-    public const int SessionGetDisplayName = 4;
-    public const int SessionGetProcessId = 14;
-    public const int SessionIsSystemSounds = 15;
-
-    // ISimpleAudioVolume
-    public const int SimpleSetVolume = 3;
-    public const int SimpleGetVolume = 4;
-    public const int SimpleSetMute = 5;
-    public const int SimpleGetMute = 6;
-
-    // IMMDeviceEnumerator
-    public const int EnumeratorRegisterNotification = 6;
-    public const int EnumeratorUnregisterNotification = 7;
-
     // IAMCameraControl and IAMVideoProcAmp
     public const int CameraGetRange = 3;
     public const int CameraSet = 4;

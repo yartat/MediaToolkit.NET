@@ -111,87 +111,72 @@ public static unsafe class ImageFiles
     private static (byte[] Pixels, int Width, int Height) Decode(string path, int width, int height)
     {
         using var factory = Wic.Factory();
+        var wic = factory.Value;
 
         void* raw;
-        fixed (char* name = path)
-        {
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, char*, Guid*, uint, int, void**, int>)Com.Slot(factory.Pointer, Wic.CreateDecoderFromFilename))(
-                    factory.Pointer, name, null, Wic.GenericRead, 0, &raw),
-                "IWICImagingFactory::CreateDecoderFromFilename");
-        }
-
-        using var decoder = new ComPtr(raw);
         HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(decoder.Pointer, Wic.DecoderGetFrame))(decoder.Pointer, 0, &raw),
-            "IWICBitmapDecoder::GetFrame");
-        using var stored = new ComPtr(raw);
-        using var converted = Wic.Convert(factory.Pointer, stored.Pointer, Wic.Bgra32);
-        using var turned = Turn(factory.Pointer, converted.Pointer, Orientation(stored.Pointer));
-        var upright = turned.IsNull ? converted.Pointer : turned.Pointer;
+            wic.CreateDecoderFromFilename(path, null, Wic.GenericRead, 0, &raw), "IWICImagingFactory::CreateDecoderFromFilename");
+        using var decoder = ComRef<IWICBitmapDecoder>.Adopt(raw);
+        HResult.ThrowIfFailed(decoder.Value.GetFrame(0, &raw), "IWICBitmapDecoder::GetFrame");
+        using var stored = ComRef<IWICBitmapFrameDecode>.Adopt(raw);
+        using var converted = Wic.Convert(wic, stored.Value, Wic.Bgra32);
+        using var turned = Turn(wic, converted.Value, Orientation(stored.Value));
+        IWICBitmapSource upright = turned.IsNull ? converted.Value : turned.Value;
 
         var (storedWidth, storedHeight) = Wic.Size(upright);
         var wantedWidth = width != 0 ? width : height != 0 ? Proportion(height, storedWidth, storedHeight) : checked((int)storedWidth);
         var wantedHeight = height != 0 ? height : width != 0 ? Proportion(width, storedHeight, storedWidth) : checked((int)storedHeight);
 
-        using var scaler = Wic.Make(factory.Pointer, Wic.CreateBitmapScaler, "IWICImagingFactory::CreateBitmapScaler");
+        HResult.ThrowIfFailed(wic.CreateBitmapScaler(&raw), "IWICImagingFactory::CreateBitmapScaler");
+        using var scaler = ComRef<IWICBitmapScaler>.Adopt(raw);
         var source = upright;
         if (wantedWidth != storedWidth || wantedHeight != storedHeight)
         {
             HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, int, int>)Com.Slot(scaler.Pointer, Wic.Initialize))(
-                    scaler.Pointer, source, (uint)wantedWidth, (uint)wantedHeight, Wic.Fant),
-                "IWICBitmapScaler::Initialize");
-            source = scaler.Pointer;
+                scaler.Value.Initialize(source, (uint)wantedWidth, (uint)wantedHeight, Wic.Fant), "IWICBitmapScaler::Initialize");
+            source = scaler.Value;
         }
 
         var stride = checked(wantedWidth * 4);
         var pixels = new byte[checked(stride * wantedHeight)];
         fixed (byte* data = pixels)
         {
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, void*, uint, uint, byte*, int>)Com.Slot(source, Wic.SourceCopyPixels))(
-                    source, null, (uint)stride, (uint)pixels.Length, data),
-                "IWICBitmapSource::CopyPixels");
+            HResult.ThrowIfFailed(source.CopyPixels(null, (uint)stride, (uint)pixels.Length, data), "IWICBitmapSource::CopyPixels");
         }
 
         return (pixels, wantedWidth, wantedHeight);
     }
 
     // The EXIF tag 274, where JPEG and TIFF keep it; 1, as stored, for a file that has none or no metadata at all.
-    private static int Orientation(void* frame)
+    private static int Orientation(IWICBitmapFrameDecode frame)
     {
         void* raw;
-        if (HResult.Failed(((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(frame, Wic.FrameGetMetadataQueryReader))(frame, &raw)))
+        if (HResult.Failed(frame.GetMetadataQueryReader(&raw)))
         {
             return 1;
         }
 
-        using var reader = new ComPtr(raw);
+        using var reader = ComRef<IWICMetadataQueryReader>.Adopt(raw);
         var value = stackalloc byte[24];
         foreach (var query in (ReadOnlySpan<string>)["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}"])
         {
-            fixed (char* name = query)
+            new Span<byte>(value, 24).Clear();
+            var hr = reader.Value.GetMetadataByName(query, value);
+
+            // VT_UI2 is 18; anything else is not an orientation, and holds nothing of ours to free.
+            if (!HResult.Failed(hr) && *(ushort*)value == 18)
             {
-                new Span<byte>(value, 24).Clear();
-                var hr = ((delegate* unmanaged[Stdcall]<void*, char*, byte*, int>)Com.Slot(reader.Pointer, Wic.GetMetadataByName))(
-                    reader.Pointer, name, value);
-
-                // VT_UI2 is 18; anything else is not an orientation, and holds nothing of ours to free.
-                if (!HResult.Failed(hr) && *(ushort*)value == 18)
-                {
-                    return *(ushort*)(value + 8);
-                }
-
-                _ = Ole32.PropVariantClear(value);
+                return *(ushort*)(value + 8);
             }
+
+            _ = Ole32.PropVariantClear(value);
         }
 
         return 1;
     }
 
-    // Nothing to do gives a null pointer. The picture is held in memory first: turning a decoder's stream reads it over and over.
-    private static ComPtr Turn(void* factory, void* source, int orientation)
+    // Nothing to do gives an empty handle. The picture is held in memory first: turning a decoder's stream reads it over and over.
+    private static ComRef<IWICBitmapFlipRotator> Turn(IWICImagingFactory factory, IWICBitmapSource source, int orientation)
     {
         // WICBitmapTransformOptions: rotate 90 is 1, 180 is 2, 270 is 3; flip across is 8, down is 16.
         var options = orientation switch
@@ -211,15 +196,12 @@ public static unsafe class ImageFiles
         }
 
         void* raw;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, int, void**, int>)Com.Slot(factory, Wic.CreateBitmapFromSource))(
-                factory, source, Wic.CacheOnLoad, &raw),
-            "IWICImagingFactory::CreateBitmapFromSource");
-        using var held = new ComPtr(raw);
+        HResult.ThrowIfFailed(factory.CreateBitmapFromSource(source, Wic.CacheOnLoad, &raw), "IWICImagingFactory::CreateBitmapFromSource");
+        using var held = ComRef<IWICBitmap>.Adopt(raw);
 
-        var rotator = Wic.Make(factory, Wic.CreateBitmapFlipRotator, "IWICImagingFactory::CreateBitmapFlipRotator");
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, int, int>)Com.Slot(rotator.Pointer, Wic.Initialize))(
-            rotator.Pointer, held.Pointer, options);
+        HResult.ThrowIfFailed(factory.CreateBitmapFlipRotator(&raw), "IWICImagingFactory::CreateBitmapFlipRotator");
+        var rotator = ComRef<IWICBitmapFlipRotator>.Adopt(raw);
+        var hr = rotator.Value.Initialize(held.Value, options);
         if (HResult.Failed(hr))
         {
             rotator.Dispose();
@@ -235,78 +217,50 @@ public static unsafe class ImageFiles
         string path, Guid container, byte[] pixels, int width, int height, int stride, Guid source, Guid target, int? quality)
     {
         using var factory = Wic.Factory();
-        using var stream = Wic.Make(factory.Pointer, Wic.CreateStream, "IWICImagingFactory::CreateStream");
-        fixed (char* name = path)
-        {
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, char*, uint, int>)Com.Slot(stream.Pointer, Wic.InitializeFromFilename))(
-                    stream.Pointer, name, Wic.GenericWrite),
-                "IWICStream::InitializeFromFilename");
-        }
-
+        var wic = factory.Value;
         void* raw;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, Guid*, Guid*, void**, int>)Com.Slot(factory.Pointer, Wic.CreateEncoder))(
-                factory.Pointer, &container, null, &raw),
-            "IWICImagingFactory::CreateEncoder");
-        using var encoder = new ComPtr(raw);
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, int, int>)Com.Slot(encoder.Pointer, Wic.EncoderInitialize))(
-                encoder.Pointer, stream.Pointer, Wic.EncoderNoCache),
-            "IWICBitmapEncoder::Initialize");
+        HResult.ThrowIfFailed(wic.CreateStream(&raw), "IWICImagingFactory::CreateStream");
+        using var stream = ComRef<IWICStream>.Adopt(raw);
+        HResult.ThrowIfFailed(stream.Value.InitializeFromFilename(path, Wic.GenericWrite), "IWICStream::InitializeFromFilename");
+
+        HResult.ThrowIfFailed(wic.CreateEncoder(&container, null, &raw), "IWICImagingFactory::CreateEncoder");
+        using var encoder = ComRef<IWICBitmapEncoder>.Adopt(raw);
+        HResult.ThrowIfFailed(encoder.Value.Initialize(stream.Value, Wic.EncoderNoCache), "IWICBitmapEncoder::Initialize");
 
         void* rawFrame;
         void* rawOptions;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void**, void**, int>)Com.Slot(encoder.Pointer, Wic.EncoderCreateNewFrame))(
-                encoder.Pointer, &rawFrame, &rawOptions),
-            "IWICBitmapEncoder::CreateNewFrame");
-        using var picture = new ComPtr(rawFrame);
-        using var options = new ComPtr(rawOptions);
+        HResult.ThrowIfFailed(encoder.Value.CreateNewFrame(&rawFrame, &rawOptions), "IWICBitmapEncoder::CreateNewFrame");
+        using var picture = ComRef<IWICBitmapFrameEncode>.Adopt(rawFrame);
+        using var options = ComRef<IPropertyBag2>.Adopt(rawOptions);
         if (quality is { } percent)
         {
-            SetQuality(options.Pointer, percent / 100f);
+            SetQuality(options.Value, percent / 100f);
         }
 
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(picture.Pointer, Wic.FrameInitialize))(picture.Pointer, options.Pointer),
-            "IWICBitmapFrameEncode::Initialize");
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint, uint, int>)Com.Slot(picture.Pointer, Wic.FrameSetSize))(
-                picture.Pointer, (uint)width, (uint)height),
-            "IWICBitmapFrameEncode::SetSize");
+        HResult.ThrowIfFailed(picture.Value.Initialize(options.Value), "IWICBitmapFrameEncode::Initialize");
+        HResult.ThrowIfFailed(picture.Value.SetSize((uint)width, (uint)height), "IWICBitmapFrameEncode::SetSize");
 
         // The encoder answers with the format it will take, which need not be the one asked for.
         var written = target;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, Guid*, int>)Com.Slot(picture.Pointer, Wic.FrameSetPixelFormat))(picture.Pointer, &written),
-            "IWICBitmapFrameEncode::SetPixelFormat");
+        HResult.ThrowIfFailed(picture.Value.SetPixelFormat(&written), "IWICBitmapFrameEncode::SetPixelFormat");
 
         fixed (byte* data = pixels)
         {
             HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint, uint, Guid*, uint, uint, byte*, void**, int>)Com.Slot(factory.Pointer, Wic.CreateBitmapFromMemory))(
-                    factory.Pointer, (uint)width, (uint)height, &source, (uint)stride, (uint)pixels.Length, data, &raw),
+                wic.CreateBitmapFromMemory((uint)width, (uint)height, &source, (uint)stride, (uint)pixels.Length, data, &raw),
                 "IWICImagingFactory::CreateBitmapFromMemory");
         }
 
-        using var bitmap = new ComPtr(raw);
-        using var converted = Wic.Convert(factory.Pointer, bitmap.Pointer, written);
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void*, void*, int>)Com.Slot(picture.Pointer, Wic.FrameWriteSource))(
-                picture.Pointer, converted.Pointer, null),
-            "IWICBitmapFrameEncode::WriteSource");
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(picture.Pointer, Wic.FrameCommit))(picture.Pointer),
-            "IWICBitmapFrameEncode::Commit");
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(encoder.Pointer, Wic.EncoderCommit))(encoder.Pointer),
-            "IWICBitmapEncoder::Commit");
+        using var bitmap = ComRef<IWICBitmap>.Adopt(raw);
+        using var converted = Wic.Convert(wic, bitmap.Value, written);
+        HResult.ThrowIfFailed(picture.Value.WriteSource(converted.Value, null), "IWICBitmapFrameEncode::WriteSource");
+        HResult.ThrowIfFailed(picture.Value.Commit(), "IWICBitmapFrameEncode::Commit");
+        HResult.ThrowIfFailed(encoder.Value.Commit(), "IWICBitmapEncoder::Commit");
     }
 
     // PROPBAG2 on 64 bits: dwType 0, vt 4, cfType 6, dwHint 8, pstrName 16, clsid 24, 40 bytes. VARIANT: vt 0, the value at 8,
     // 24 bytes; VT_R4 is 4.
-    private static void SetQuality(void* options, float quality)
+    private static void SetQuality(IPropertyBag2 options, float quality)
     {
         fixed (char* name = "ImageQuality")
         {
@@ -317,9 +271,7 @@ public static unsafe class ImageFiles
             new Span<byte>(value, 24).Clear();
             *(ushort*)value = 4;
             *(float*)(value + 8) = quality;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint, byte*, byte*, int>)Com.Slot(options, Wic.BagWrite))(options, 1, bag, value),
-                "IPropertyBag2::Write(ImageQuality)");
+            HResult.ThrowIfFailed(options.Write(1, bag, value), "IPropertyBag2::Write(ImageQuality)");
         }
     }
 }

@@ -30,12 +30,12 @@ public enum AudioSessionState
 [SupportedOSPlatform("windows")]
 public sealed unsafe class AudioSession : IDisposable
 {
-    private ComPtr _control;
-    private ComPtr _volume;
-    private ComPtr _meter;
+    private ComRef<IAudioSessionControl2> _control;
+    private ComRef<ISimpleAudioVolume> _volume;
+    private ComRef<IAudioMeterInformation> _meter;
     private bool _disposed;
 
-    private AudioSession(ComPtr control, ComPtr volume, ComPtr meter)
+    private AudioSession(ComRef<IAudioSessionControl2> control, ComRef<ISimpleAudioVolume> volume, ComRef<IAudioMeterInformation> meter)
     {
         _control = control;
         _volume = volume;
@@ -48,19 +48,15 @@ public sealed unsafe class AudioSession : IDisposable
     {
         Ole32.Initialize();
         using var endpoint = WasapiDeviceEnumerator.OpenDevice(device, DataFlow.Render);
-        HResult.ThrowIfFailed(Wasapi.Activate(endpoint.Pointer, AudioIids.SessionManager2, out var managerPointer), "IMMDevice::Activate(IAudioSessionManager2)");
-        using var manager = new ComPtr(managerPointer);
+        HResult.ThrowIfFailed(Wasapi.Activate<IAudioSessionManager2>(endpoint.Value, out var manager), "IMMDevice::Activate(IAudioSessionManager2)");
+        using var managerOwner = manager;
 
         void* enumeratorPointer;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(manager.Pointer, AudioSlots.ManagerGetSessionEnumerator))(manager.Pointer, &enumeratorPointer),
-            "IAudioSessionManager2::GetSessionEnumerator");
-        using var enumerator = new ComPtr(enumeratorPointer);
+        HResult.ThrowIfFailed(manager.Value.GetSessionEnumerator(&enumeratorPointer), "IAudioSessionManager2::GetSessionEnumerator");
+        using var enumerator = ComRef<IAudioSessionEnumerator>.Adopt(enumeratorPointer);
 
         int count;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(enumerator.Pointer, AudioSlots.EnumeratorGetCount))(enumerator.Pointer, &count),
-            "IAudioSessionEnumerator::GetCount");
+        HResult.ThrowIfFailed(enumerator.Value.GetCount(&count), "IAudioSessionEnumerator::GetCount");
 
         var sessions = new List<AudioSession>(count);
         try
@@ -68,17 +64,14 @@ public sealed unsafe class AudioSession : IDisposable
             for (var i = 0; i < count; i++)
             {
                 void* controlPointer;
-                HResult.ThrowIfFailed(
-                    ((delegate* unmanaged[Stdcall]<void*, int, void**, int>)Com.Slot(enumerator.Pointer, AudioSlots.EnumeratorGetSession))(
-                        enumerator.Pointer, i, &controlPointer),
-                    "IAudioSessionEnumerator::GetSession");
-                var control = new ComPtr(controlPointer);
+                HResult.ThrowIfFailed(enumerator.Value.GetSession(i, &controlPointer), "IAudioSessionEnumerator::GetSession");
+                using var control = ComRef<IAudioSessionControl>.Adopt(controlPointer);
 
-                // IAudioSessionControl2 is what GetSession's pointer already implements; the others are asked for.
-                var control2 = control.QueryInterface(AudioIids.SessionControl2);
-                control.Dispose();
-                var volume = control2.QueryInterface(AudioIids.SimpleAudioVolume);
-                var meter = control2.QueryInterface(AudioIids.MeterInformation);
+                // The control GetSession hands out also answers as IAudioSessionControl2; the other two are asked for by the
+                // same object, each in its own wrapper so that each can be let go of on its own.
+                var control2 = control.As<IAudioSessionControl2>();
+                var volume = control.As<ISimpleAudioVolume>();
+                var meter = control.As<IAudioMeterInformation>();
                 sessions.Add(new AudioSession(control2, volume, meter));
             }
         }
@@ -102,9 +95,7 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             uint id;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(_control.Pointer, AudioSlots.SessionGetProcessId))(_control.Pointer, &id),
-                "IAudioSessionControl2::GetProcessId");
+            HResult.ThrowIfFailed(_control.Value.GetProcessId(&id), "IAudioSessionControl2::GetProcessId");
             return (int)id;
         }
     }
@@ -115,7 +106,7 @@ public sealed unsafe class AudioSession : IDisposable
         get
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var hr = ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(_control.Pointer, AudioSlots.SessionIsSystemSounds))(_control.Pointer);
+            var hr = _control.Value.IsSystemSoundsSession();
             HResult.ThrowIfFailed(hr, "IAudioSessionControl2::IsSystemSoundsSession");
             return hr == HResult.Ok;
         }
@@ -128,9 +119,7 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             char* name;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, char**, int>)Com.Slot(_control.Pointer, AudioSlots.SessionGetDisplayName))(_control.Pointer, &name),
-                "IAudioSessionControl::GetDisplayName");
+            HResult.ThrowIfFailed(_control.Value.GetDisplayName(&name), "IAudioSessionControl::GetDisplayName");
             try
             {
                 return name is null ? string.Empty : new string(name);
@@ -149,9 +138,7 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             int state;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(_control.Pointer, AudioSlots.SessionGetState))(_control.Pointer, &state),
-                "IAudioSessionControl::GetState");
+            HResult.ThrowIfFailed(_control.Value.GetState(&state), "IAudioSessionControl::GetState");
             return (AudioSessionState)state;
         }
     }
@@ -163,9 +150,7 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             float value;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float*, int>)Com.Slot(_volume.Pointer, AudioSlots.SimpleGetVolume))(_volume.Pointer, &value),
-                "ISimpleAudioVolume::GetMasterVolume");
+            HResult.ThrowIfFailed(_volume.Value.GetMasterVolume(&value), "ISimpleAudioVolume::GetMasterVolume");
             return value;
         }
 
@@ -174,9 +159,7 @@ public sealed unsafe class AudioSession : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 0f);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 1f);
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.SimpleSetVolume))(_volume.Pointer, value, null),
-                "ISimpleAudioVolume::SetMasterVolume");
+            HResult.ThrowIfFailed(_volume.Value.SetMasterVolume(value, null), "ISimpleAudioVolume::SetMasterVolume");
         }
     }
 
@@ -187,18 +170,14 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             int muted;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(_volume.Pointer, AudioSlots.SimpleGetMute))(_volume.Pointer, &muted),
-                "ISimpleAudioVolume::GetMute");
+            HResult.ThrowIfFailed(_volume.Value.GetMute(&muted), "ISimpleAudioVolume::GetMute");
             return muted != 0;
         }
 
         set
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.SimpleSetMute))(_volume.Pointer, value ? 1 : 0, null),
-                "ISimpleAudioVolume::SetMute");
+            HResult.ThrowIfFailed(_volume.Value.SetMute(value ? 1 : 0, null), "ISimpleAudioVolume::SetMute");
         }
     }
 
@@ -209,9 +188,7 @@ public sealed unsafe class AudioSession : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             float peak;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float*, int>)Com.Slot(_meter.Pointer, AudioSlots.MeterGetPeak))(_meter.Pointer, &peak),
-                "IAudioMeterInformation::GetPeakValue");
+            HResult.ThrowIfFailed(_meter.Value.GetPeakValue(&peak), "IAudioMeterInformation::GetPeakValue");
             return peak;
         }
     }

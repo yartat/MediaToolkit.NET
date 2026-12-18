@@ -24,9 +24,9 @@ public readonly record struct AudioVolumeChange(float Volume, bool IsMuted);
 [SupportedOSPlatform("windows")]
 public sealed unsafe class AudioEndpointVolume : IDisposable
 {
-    private ComPtr _device;
-    private ComPtr _volume;
-    private ComPtr _meter;
+    private ComRef<IMMDevice> _device;
+    private ComRef<IAudioEndpointVolume> _volume;
+    private ComRef<IAudioMeterInformation> _meter;
     private AudioCallbacks.CallbackObject* _callback;
     private bool _disposed;
 
@@ -39,15 +39,11 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         try
         {
             _device = WasapiDeviceEnumerator.OpenDevice(device, capture ? DataFlow.Capture : DataFlow.Render);
-            HResult.ThrowIfFailed(Wasapi.Activate(_device.Pointer, AudioIids.EndpointVolume, out var volume), "IMMDevice::Activate(IAudioEndpointVolume)");
-            _volume = new ComPtr(volume);
-            HResult.ThrowIfFailed(Wasapi.Activate(_device.Pointer, AudioIids.MeterInformation, out var meter), "IMMDevice::Activate(IAudioMeterInformation)");
-            _meter = new ComPtr(meter);
+            HResult.ThrowIfFailed(Wasapi.Activate(_device.Value, out _volume), "IMMDevice::Activate(IAudioEndpointVolume)");
+            HResult.ThrowIfFailed(Wasapi.Activate(_device.Value, out _meter), "IMMDevice::Activate(IAudioMeterInformation)");
 
             _callback = AudioCallbacks.NewVolumeCallback(this);
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeRegister))(_volume.Pointer, _callback),
-                "IAudioEndpointVolume::RegisterControlChangeNotify");
+            HResult.ThrowIfFailed(_volume.Value.RegisterControlChangeNotify(_callback), "IAudioEndpointVolume::RegisterControlChangeNotify");
         }
         catch
         {
@@ -69,9 +65,7 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             float value;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeGetScalar))(_volume.Pointer, &value),
-                "IAudioEndpointVolume::GetMasterVolumeLevelScalar");
+            HResult.ThrowIfFailed(_volume.Value.GetMasterVolumeLevelScalar(&value), "IAudioEndpointVolume::GetMasterVolumeLevelScalar");
             return value;
         }
 
@@ -80,9 +74,7 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 0f);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 1f);
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeSetScalar))(_volume.Pointer, value, null),
-                "IAudioEndpointVolume::SetMasterVolumeLevelScalar");
+            HResult.ThrowIfFailed(_volume.Value.SetMasterVolumeLevelScalar(value, null), "IAudioEndpointVolume::SetMasterVolumeLevelScalar");
         }
     }
 
@@ -93,18 +85,14 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             int muted;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeGetMute))(_volume.Pointer, &muted),
-                "IAudioEndpointVolume::GetMute");
+            HResult.ThrowIfFailed(_volume.Value.GetMute(&muted), "IAudioEndpointVolume::GetMute");
             return muted != 0;
         }
 
         set
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, int, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeSetMute))(_volume.Pointer, value ? 1 : 0, null),
-                "IAudioEndpointVolume::SetMute");
+            HResult.ThrowIfFailed(_volume.Value.SetMute(value ? 1 : 0, null), "IAudioEndpointVolume::SetMute");
         }
     }
 
@@ -115,9 +103,7 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             uint count;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeChannelCount))(_volume.Pointer, &count),
-                "IAudioEndpointVolume::GetChannelCount");
+            HResult.ThrowIfFailed(_volume.Value.GetChannelCount(&count), "IAudioEndpointVolume::GetChannelCount");
             return (int)count;
         }
     }
@@ -132,9 +118,7 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             float peak;
-            HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, float*, int>)Com.Slot(_meter.Pointer, AudioSlots.MeterGetPeak))(_meter.Pointer, &peak),
-                "IAudioMeterInformation::GetPeakValue");
+            HResult.ThrowIfFailed(_meter.Value.GetPeakValue(&peak), "IAudioMeterInformation::GetPeakValue");
             return peak;
         }
     }
@@ -151,7 +135,7 @@ public sealed unsafe class AudioEndpointVolume : IDisposable
         if (_callback is not null)
         {
             // After this returns Windows starts no more calls; then our reference to the callback can go.
-            ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(_volume.Pointer, AudioSlots.VolumeUnregister))(_volume.Pointer, _callback);
+            _volume.Value.UnregisterControlChangeNotify(_callback);
             AudioCallbacks.ReleaseOwn(_callback);
             _callback = null;
         }

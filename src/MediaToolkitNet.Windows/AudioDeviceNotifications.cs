@@ -24,7 +24,7 @@ public readonly record struct AudioDeviceEvent(string? DeviceId, DataFlow Flow, 
 [SupportedOSPlatform("windows")]
 public sealed unsafe class AudioDeviceNotifications : IDisposable
 {
-    private ComPtr _enumerator;
+    private ComRef<IMMDeviceEnumerator> _enumerator;
     private AudioCallbacks.CallbackObject* _callback;
     private bool _disposed;
 
@@ -37,8 +37,7 @@ public sealed unsafe class AudioDeviceNotifications : IDisposable
             _enumerator = Wasapi.CreateDeviceEnumerator();
             _callback = AudioCallbacks.NewNotificationClient(this);
             HResult.ThrowIfFailed(
-                ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(_enumerator.Pointer, AudioSlots.EnumeratorRegisterNotification))(
-                    _enumerator.Pointer, _callback),
+                _enumerator.Value.RegisterEndpointNotificationCallback(_callback),
                 "IMMDeviceEnumerator::RegisterEndpointNotificationCallback");
         }
         catch
@@ -76,8 +75,7 @@ public sealed unsafe class AudioDeviceNotifications : IDisposable
         {
             if (!_enumerator.IsNull)
             {
-                ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(_enumerator.Pointer, AudioSlots.EnumeratorUnregisterNotification))(
-                    _enumerator.Pointer, _callback);
+                _enumerator.Value.UnregisterEndpointNotificationCallback(_callback);
             }
 
             AudioCallbacks.ReleaseOwn(_callback);

@@ -9,8 +9,8 @@ using MediaToolkitNet.Interop.Com;
 namespace MediaToolkitNet.Windows.Native;
 
 /// <summary>
-/// The Windows Imaging Component as far as files of pictures need it. GUIDs from <c>wincodec.h</c>, slots counted from its
-/// vtable structs.
+/// The Windows Imaging Component as far as files of pictures need it. GUIDs from <c>wincodec.h</c>; the interfaces are
+/// declared in <c>WicInterfaces.cs</c>.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal static unsafe class Wic
@@ -34,73 +34,26 @@ internal static unsafe class Wic
     public const int EncoderNoCache = 2;
     public const int Fant = 3;
 
-    // IWICImagingFactory
-    public const int CreateDecoderFromFilename = 3;
-    public const int CreateEncoder = 8;
-    public const int CreateFormatConverter = 10;
-    public const int CreateBitmapScaler = 11;
-    public const int CreateBitmapFlipRotator = 13;
-    public const int CreateStream = 14;
-    public const int CreateBitmapFromSource = 18;
-    public const int CreateBitmapFromMemory = 20;
-
-    // IWICBitmapDecoder
-    public const int DecoderGetFrame = 13;
-
-    // IWICBitmapSource: GetSize and CopyPixels; IWICBitmapFrameDecode adds GetMetadataQueryReader.
-    public const int SourceGetSize = 3;
-    public const int SourceCopyPixels = 7;
-    public const int FrameGetMetadataQueryReader = 8;
-
-    // IWICFormatConverter, IWICBitmapScaler and IWICBitmapFlipRotator each: Initialize.
-    public const int Initialize = 8;
-
-    // IWICMetadataQueryReader
-    public const int GetMetadataByName = 5;
-
-    // IWICStream
-    public const int InitializeFromFilename = 15;
-
-    // IWICBitmapEncoder
-    public const int EncoderInitialize = 3;
-    public const int EncoderCreateNewFrame = 10;
-    public const int EncoderCommit = 11;
-
-    // IWICBitmapFrameEncode
-    public const int FrameInitialize = 3;
-    public const int FrameSetSize = 4;
-    public const int FrameSetPixelFormat = 6;
-    public const int FrameWriteSource = 11;
-    public const int FrameCommit = 12;
-
-    // IPropertyBag2: Read 3, Write 4.
-    public const int BagWrite = 4;
-
-    public static ComPtr Factory() => Ole32.CreateInstance(ClsidImagingFactory, IidImagingFactory);
-
-    /// <summary>Calls a method that takes nothing and answers with an object.</summary>
-    public static ComPtr Make(void* self, int slot, string call)
+    public static ComRef<IWICImagingFactory> Factory()
     {
-        void* made;
-        HResult.ThrowIfFailed(((delegate* unmanaged[Stdcall]<void*, void**, int>)Com.Slot(self, slot))(self, &made), call);
-        return new ComPtr(made);
+        using var created = Ole32.CreateInstance(ClsidImagingFactory, IidImagingFactory);
+        return ComRef<IWICImagingFactory>.Borrow(created.Pointer);
     }
 
-    public static (uint Width, uint Height) Size(void* source)
+    public static (uint Width, uint Height) Size(IWICBitmapSource source)
     {
         uint width, height;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, uint*, int>)Com.Slot(source, SourceGetSize))(source, &width, &height),
-            "IWICBitmapSource::GetSize");
+        HResult.ThrowIfFailed(source.GetSize(&width, &height), "IWICBitmapSource::GetSize");
         return (width, height);
     }
 
     /// <summary>A source that gives <paramref name="source"/> in another pixel format, without dithering.</summary>
-    public static ComPtr Convert(void* factory, void* source, Guid format)
+    public static ComRef<IWICFormatConverter> Convert(IWICImagingFactory factory, IWICBitmapSource source, Guid format)
     {
-        var converter = Make(factory, CreateFormatConverter, "IWICImagingFactory::CreateFormatConverter");
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, Guid*, int, void*, double, int, int>)Com.Slot(converter.Pointer, Initialize))(
-            converter.Pointer, source, &format, 0, null, 0, 0);
+        void* made;
+        HResult.ThrowIfFailed(factory.CreateFormatConverter(&made), "IWICImagingFactory::CreateFormatConverter");
+        var converter = ComRef<IWICFormatConverter>.Adopt(made);
+        var hr = converter.Value.Initialize(source, &format, 0, null, 0, 0);
         if (HResult.Failed(hr))
         {
             converter.Dispose();

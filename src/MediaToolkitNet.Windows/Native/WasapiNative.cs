@@ -115,11 +115,13 @@ public struct WaveFormatEx
         });
 }
 
+
 /// <summary>
-/// Vtable wrappers for the Core Audio interfaces used by the WASAPI backend.
+/// Core Audio calls with the shapes the WASAPI classes want: <c>out</c> results and plain numbers. The interfaces are declared
+/// in <c>WasapiInterfaces.cs</c>; an object a call hands out comes back as a <see cref="ComRef{T}"/> to dispose.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public static unsafe class Wasapi
+internal static unsafe class Wasapi
 {
     /// <summary>AUDCLNT_STREAMFLAGS_EVENTCALLBACK.</summary>
     public const uint StreamFlagsEventCallback = 0x00040000;
@@ -145,46 +147,6 @@ public static unsafe class Wasapi
     /// <summary>AUDCLNT_E_UNSUPPORTED_FORMAT.</summary>
     public const int UnsupportedFormat = unchecked((int)0x88890008);
 
-    // IMMDeviceEnumerator : IUnknown.
-    private const int EnumeratorEnumAudioEndpoints = 3;
-    private const int EnumeratorGetDefaultAudioEndpoint = 4;
-    private const int EnumeratorGetDevice = 5;
-
-    // IMMDeviceCollection : IUnknown.
-    private const int CollectionGetCount = 3;
-    private const int CollectionItem = 4;
-
-    // IMMDevice : IUnknown.
-    private const int DeviceActivate = 3;
-    private const int DeviceOpenPropertyStore = 4;
-    private const int DeviceGetId = 5;
-    private const int DeviceGetState = 6;
-
-    // IPropertyStore : IUnknown.
-    private const int StoreGetValue = 5;
-
-    // IAudioClient : IUnknown.
-    private const int ClientInitialize = 3;
-    private const int ClientGetBufferSize = 4;
-    private const int ClientGetCurrentPadding = 6;
-    private const int ClientIsFormatSupported = 7;
-    private const int ClientGetMixFormat = 8;
-    private const int ClientGetDevicePeriod = 9;
-    private const int ClientStart = 10;
-    private const int ClientStop = 11;
-    private const int ClientReset = 12;
-    private const int ClientSetEventHandle = 13;
-    private const int ClientGetService = 14;
-
-    // IAudioRenderClient : IUnknown.
-    private const int RenderGetBuffer = 3;
-    private const int RenderReleaseBuffer = 4;
-
-    // IAudioCaptureClient : IUnknown.
-    private const int CaptureGetBuffer = 3;
-    private const int CaptureReleaseBuffer = 4;
-    private const int CaptureGetNextPacketSize = 5;
-
     /// <summary>PKEY_Device_FriendlyName, as a PROPERTYKEY.</summary>
     public static readonly Guid DeviceFriendlyNameCategory = new("a45c254e-df1c-4efd-8020-67d146a850e0");
 
@@ -192,84 +154,94 @@ public static unsafe class Wasapi
     public const uint DeviceFriendlyNameId = 14;
 
     /// <summary>Creates the device enumerator.</summary>
-    public static ComPtr CreateDeviceEnumerator() =>
-        Ole32.CreateInstance(WinGuids.MMDeviceEnumerator, WinGuids.IMMDeviceEnumerator);
+    public static ComRef<IMMDeviceEnumerator> CreateDeviceEnumerator()
+    {
+        using var created = Ole32.CreateInstance(WinGuids.MMDeviceEnumerator, WinGuids.IMMDeviceEnumerator);
+        return ComRef<IMMDeviceEnumerator>.Borrow(created.Pointer);
+    }
 
     /// <summary>IMMDeviceEnumerator::EnumAudioEndpoints.</summary>
-    public static int EnumAudioEndpoints(void* self, DataFlow flow, uint stateMask, out void* collection)
+    public static int EnumAudioEndpoints(IMMDeviceEnumerator self, DataFlow flow, uint stateMask, out ComRef<IMMDeviceCollection> collection)
     {
-        fixed (void** pCollection = &collection)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, int, uint, void**, int>)
-                Com.Slot(self, EnumeratorEnumAudioEndpoints))(self, (int)flow, stateMask, pCollection);
-        }
+        void* raw = null;
+        var hr = self.EnumAudioEndpoints((int)flow, stateMask, &raw);
+        collection = ComRef<IMMDeviceCollection>.Adopt(raw);
+        return hr;
     }
 
     /// <summary>IMMDeviceEnumerator::GetDefaultAudioEndpoint.</summary>
-    public static int GetDefaultAudioEndpoint(void* self, DataFlow flow, DeviceRole role, out void* device)
+    public static int GetDefaultAudioEndpoint(IMMDeviceEnumerator self, DataFlow flow, DeviceRole role, out ComRef<IMMDevice> device)
     {
-        fixed (void** pDevice = &device)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, int, int, void**, int>)
-                Com.Slot(self, EnumeratorGetDefaultAudioEndpoint))(self, (int)flow, (int)role, pDevice);
-        }
+        void* raw = null;
+        var hr = self.GetDefaultAudioEndpoint((int)flow, (int)role, &raw);
+        device = ComRef<IMMDevice>.Adopt(raw);
+        return hr;
     }
 
     /// <summary>IMMDeviceEnumerator::GetDevice.</summary>
-    public static int GetDevice(void* self, string id, out void* device)
+    public static int GetDevice(IMMDeviceEnumerator self, string id, out ComRef<IMMDevice> device)
     {
-        fixed (char* pId = id)
-        fixed (void** pDevice = &device)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, char*, void**, int>)
-                Com.Slot(self, EnumeratorGetDevice))(self, pId, pDevice);
-        }
+        void* raw = null;
+        var hr = self.GetDevice(id, &raw);
+        device = ComRef<IMMDevice>.Adopt(raw);
+        return hr;
     }
 
     /// <summary>IMMDeviceCollection::GetCount.</summary>
-    public static int GetCount(void* self, out uint count)
+    public static int GetCount(IMMDeviceCollection self, out uint count)
     {
-        fixed (uint* pCount = &count)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, CollectionGetCount))(self, pCount);
-        }
+        uint value;
+        var hr = self.GetCount(&value);
+        count = value;
+        return hr;
     }
 
     /// <summary>IMMDeviceCollection::Item.</summary>
-    public static int Item(void* self, uint index, out void* device)
+    public static int Item(IMMDeviceCollection self, uint index, out ComRef<IMMDevice> device)
     {
-        fixed (void** pDevice = &device)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(self, CollectionItem))(
-                self, index, pDevice);
-        }
+        void* raw = null;
+        var hr = self.Item(index, &raw);
+        device = ComRef<IMMDevice>.Adopt(raw);
+        return hr;
     }
 
-    /// <summary>IMMDevice::Activate.</summary>
-    public static int Activate(void* self, in Guid iid, out void* result)
+    /// <summary>IMMDevice::Activate for an interface the caller wraps itself, as the raw pointer.</summary>
+    public static int Activate(IMMDevice self, in Guid iid, out void* result)
     {
+        void* raw = null;
+        int hr;
         fixed (Guid* pIid = &iid)
-        fixed (void** pResult = &result)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, uint, void*, void**, int>)
-                Com.Slot(self, DeviceActivate))(self, pIid, Ole32.ClsCtxAll, null, pResult);
+            hr = self.Activate(pIid, Ole32.ClsCtxAll, null, &raw);
         }
+
+        result = raw;
+        return hr;
+    }
+
+    /// <summary>IMMDevice::Activate for a generated interface.</summary>
+    public static int Activate<T>(IMMDevice self, out ComRef<T> result)
+        where T : class
+    {
+        var hr = Activate(self, typeof(T).GUID, out var raw);
+        result = ComRef<T>.Adopt(raw);
+        return hr;
     }
 
     /// <summary>IMMDevice::GetState.</summary>
-    public static int GetState(void* self, out uint state)
+    public static int GetState(IMMDevice self, out uint state)
     {
-        fixed (uint* pState = &state)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, DeviceGetState))(self, pState);
-        }
+        uint value;
+        var hr = self.GetState(&value);
+        state = value;
+        return hr;
     }
 
     /// <summary>IMMDevice::GetId, returning a managed copy.</summary>
-    public static string? GetId(void* self)
+    public static string? GetId(IMMDevice self)
     {
         char* id;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, char**, int>)Com.Slot(self, DeviceGetId))(self, &id);
+        var hr = self.GetId(&id);
         if (HResult.Failed(hr) || id is null)
         {
             return null;
@@ -286,173 +258,149 @@ public static unsafe class Wasapi
     }
 
     /// <summary>Reads PKEY_Device_FriendlyName through IMMDevice::OpenPropertyStore.</summary>
-    public static string? GetFriendlyName(void* device)
+    public static string? GetFriendlyName(IMMDevice device)
     {
-        void* store;
+        void* raw;
         // STGM_READ is 0.
-        var hr = ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)Com.Slot(device, DeviceOpenPropertyStore))(
-            device, 0, &store);
-        if (HResult.Failed(hr))
+        if (HResult.Failed(device.OpenPropertyStore(0, &raw)))
+        {
+            return null;
+        }
+
+        using var store = ComRef<IPropertyStore>.Adopt(raw);
+
+        // PROPERTYKEY is a GUID followed by a DWORD property id.
+        var key = stackalloc byte[24];
+        *(Guid*)key = DeviceFriendlyNameCategory;
+        *(uint*)(key + 16) = DeviceFriendlyNameId;
+
+        // PROPVARIANT is 24 bytes on 64-bit; VT_LPWSTR stores its pointer at offset 8.
+        var value = stackalloc byte[24];
+        new Span<byte>(value, 24).Clear();
+
+        if (HResult.Failed(store.Value.GetValue(key, value)))
         {
             return null;
         }
 
         try
         {
-            // PROPERTYKEY is a GUID followed by a DWORD property id.
-            var key = stackalloc byte[24];
-            *(Guid*)key = DeviceFriendlyNameCategory;
-            *(uint*)(key + 16) = DeviceFriendlyNameId;
-
-            // PROPVARIANT is 24 bytes on 64-bit; VT_LPWSTR stores its pointer at offset 8.
-            var value = stackalloc byte[24];
-            new Span<byte>(value, 24).Clear();
-
-            hr = ((delegate* unmanaged[Stdcall]<void*, void*, void*, int>)Com.Slot(store, StoreGetValue))(
-                store, key, value);
-            if (HResult.Failed(hr))
+            const ushort vtLpwstr = 31;
+            if (*(ushort*)value != vtLpwstr)
             {
                 return null;
             }
 
-            try
-            {
-                const ushort vtLpwstr = 31;
-                if (*(ushort*)value != vtLpwstr)
-                {
-                    return null;
-                }
-
-                var text = *(char**)(value + 8);
-                return text is null ? null : new string(text);
-            }
-            finally
-            {
-                Ole32.PropVariantClear(value);
-            }
+            var text = *(char**)(value + 8);
+            return text is null ? null : new string(text);
         }
         finally
         {
-            Com.Release(store);
+            Ole32.PropVariantClear(value);
         }
     }
 
     /// <summary>IAudioClient::GetMixFormat. The caller frees the returned block with CoTaskMemFree.</summary>
-    public static int GetMixFormat(void* self, out WaveFormatEx* format)
+    public static int GetMixFormat(IAudioClient self, out WaveFormatEx* format)
     {
-        fixed (WaveFormatEx** pFormat = &format)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, WaveFormatEx**, int>)Com.Slot(self, ClientGetMixFormat))(
-                self, pFormat);
-        }
+        WaveFormatEx* value;
+        var hr = self.GetMixFormat(&value);
+        format = value;
+        return hr;
     }
 
     /// <summary>IAudioClient::IsFormatSupported.</summary>
-    public static int IsFormatSupported(void* self, AudioShareMode mode, WaveFormatEx* format, WaveFormatEx** closest) =>
-        ((delegate* unmanaged[Stdcall]<void*, int, WaveFormatEx*, WaveFormatEx**, int>)
-            Com.Slot(self, ClientIsFormatSupported))(self, (int)mode, format, closest);
+    public static int IsFormatSupported(IAudioClient self, AudioShareMode mode, WaveFormatEx* format, WaveFormatEx** closest) =>
+        self.IsFormatSupported((int)mode, format, closest);
 
     /// <summary>IAudioClient::Initialize.</summary>
     public static int Initialize(
-        void* self, AudioShareMode mode, uint flags, long bufferDuration, long periodicity, WaveFormatEx* format) =>
-        ((delegate* unmanaged[Stdcall]<void*, int, uint, long, long, WaveFormatEx*, Guid*, int>)
-            Com.Slot(self, ClientInitialize))(self, (int)mode, flags, bufferDuration, periodicity, format, null);
+        IAudioClient self, AudioShareMode mode, uint flags, long bufferDuration, long periodicity, WaveFormatEx* format) =>
+        self.Initialize((int)mode, flags, bufferDuration, periodicity, format, null);
 
     /// <summary>IAudioClient::GetBufferSize, in frames.</summary>
-    public static int GetBufferSize(void* self, out uint frames)
+    public static int GetBufferSize(IAudioClient self, out uint frames)
     {
-        fixed (uint* pFrames = &frames)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, ClientGetBufferSize))(self, pFrames);
-        }
+        uint value;
+        var hr = self.GetBufferSize(&value);
+        frames = value;
+        return hr;
     }
 
     /// <summary>IAudioClient::GetCurrentPadding, in frames.</summary>
-    public static int GetCurrentPadding(void* self, out uint frames)
+    public static int GetCurrentPadding(IAudioClient self, out uint frames)
     {
-        fixed (uint* pFrames = &frames)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, ClientGetCurrentPadding))(
-                self, pFrames);
-        }
+        uint value;
+        var hr = self.GetCurrentPadding(&value);
+        frames = value;
+        return hr;
     }
 
     /// <summary>IAudioClient::GetDevicePeriod, in 100-nanosecond units.</summary>
-    public static int GetDevicePeriod(void* self, out long defaultPeriod, out long minimumPeriod)
+    public static int GetDevicePeriod(IAudioClient self, out long defaultPeriod, out long minimumPeriod)
     {
-        fixed (long* pDefault = &defaultPeriod)
-        fixed (long* pMinimum = &minimumPeriod)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, long*, int>)Com.Slot(self, ClientGetDevicePeriod))(
-                self, pDefault, pMinimum);
-        }
+        long usual, shortest;
+        var hr = self.GetDevicePeriod(&usual, &shortest);
+        defaultPeriod = usual;
+        minimumPeriod = shortest;
+        return hr;
     }
 
-    /// <summary>IAudioClient::Start.</summary>
-    public static int Start(void* self) => ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, ClientStart))(self);
-
-    /// <summary>IAudioClient::Stop.</summary>
-    public static int Stop(void* self) => ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, ClientStop))(self);
-
-    /// <summary>IAudioClient::Reset.</summary>
-    public static int Reset(void* self) => ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, ClientReset))(self);
-
-    /// <summary>IAudioClient::SetEventHandle.</summary>
-    public static int SetEventHandle(void* self, nint handle) =>
-        ((delegate* unmanaged[Stdcall]<void*, nint, int>)Com.Slot(self, ClientSetEventHandle))(self, handle);
-
-    /// <summary>IAudioClient::GetService.</summary>
-    public static int GetService(void* self, in Guid iid, out void* service)
+    /// <summary>IAudioClient::GetService, as the raw pointer.</summary>
+    public static int GetService(IAudioClient self, in Guid iid, out void* service)
     {
+        void* raw = null;
+        int hr;
         fixed (Guid* pIid = &iid)
-        fixed (void** pService = &service)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, void**, int>)Com.Slot(self, ClientGetService))(
-                self, pIid, pService);
+            hr = self.GetService(pIid, &raw);
         }
+
+        service = raw;
+        return hr;
+    }
+
+    /// <summary>IAudioClient::GetService for a generated interface.</summary>
+    public static int GetService<T>(IAudioClient self, out ComRef<T> service)
+        where T : class
+    {
+        var hr = GetService(self, typeof(T).GUID, out var raw);
+        service = ComRef<T>.Adopt(raw);
+        return hr;
     }
 
     /// <summary>IAudioRenderClient::GetBuffer.</summary>
-    public static int GetRenderBuffer(void* self, uint frames, out byte* data)
+    public static int GetRenderBuffer(IAudioRenderClient self, uint frames, out byte* data)
     {
-        fixed (byte** pData = &data)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, byte**, int>)Com.Slot(self, RenderGetBuffer))(
-                self, frames, pData);
-        }
+        byte* value;
+        var hr = self.GetBuffer(frames, &value);
+        data = value;
+        return hr;
     }
-
-    /// <summary>IAudioRenderClient::ReleaseBuffer.</summary>
-    public static int ReleaseRenderBuffer(void* self, uint frames, uint flags) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, uint, int>)Com.Slot(self, RenderReleaseBuffer))(self, frames, flags);
 
     /// <summary>IAudioCaptureClient::GetBuffer.</summary>
     public static int GetCaptureBuffer(
-        void* self, out byte* data, out uint frames, out uint flags, out ulong devicePosition, out ulong qpcPosition)
+        IAudioCaptureClient self, out byte* data, out uint frames, out uint flags, out ulong devicePosition, out ulong qpcPosition)
     {
-        fixed (byte** pData = &data)
-        fixed (uint* pFrames = &frames)
-        fixed (uint* pFlags = &flags)
-        fixed (ulong* pDevice = &devicePosition)
-        fixed (ulong* pQpc = &qpcPosition)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, byte**, uint*, uint*, ulong*, ulong*, int>)
-                Com.Slot(self, CaptureGetBuffer))(self, pData, pFrames, pFlags, pDevice, pQpc);
-        }
+        byte* pointer;
+        uint count, bits;
+        ulong device, qpc;
+        var hr = self.GetBuffer(&pointer, &count, &bits, &device, &qpc);
+        data = pointer;
+        frames = count;
+        flags = bits;
+        devicePosition = device;
+        qpcPosition = qpc;
+        return hr;
     }
 
-    /// <summary>IAudioCaptureClient::ReleaseBuffer.</summary>
-    public static int ReleaseCaptureBuffer(void* self, uint frames) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, int>)Com.Slot(self, CaptureReleaseBuffer))(self, frames);
-
     /// <summary>IAudioCaptureClient::GetNextPacketSize.</summary>
-    public static int GetNextPacketSize(void* self, out uint frames)
+    public static int GetNextPacketSize(IAudioCaptureClient self, out uint frames)
     {
-        fixed (uint* pFrames = &frames)
-        {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, CaptureGetNextPacketSize))(
-                self, pFrames);
-        }
+        uint value;
+        var hr = self.GetNextPacketSize(&value);
+        frames = value;
+        return hr;
     }
 
     /// <summary>

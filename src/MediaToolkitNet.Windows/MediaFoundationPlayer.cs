@@ -3,7 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
-using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
 using MediaToolkitNet.Abstractions.Formats;
@@ -42,7 +42,9 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private readonly ManualResetEventSlim _loaded = new();
     private readonly ManualResetEventSlim _seeked = new();
 
+    // The engine's own reference, and the generated wrapper that calls it; the wrapper holds a reference of its own.
     private ComPtr _engine;
+    private IMFMediaEngine? _media;
     private ComPtr _manager;
     private ComPtr _device;
     private ComPtr _context;
@@ -75,10 +77,10 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     }
 
     /// <inheritdoc />
-    public TimeSpan Duration => _engine.IsNull ? TimeSpan.Zero : Seconds(GetDouble(MediaEngine.GetDuration));
+    public TimeSpan Duration => _media is null ? TimeSpan.Zero : Seconds(_media.GetDuration());
 
     /// <inheritdoc />
-    public TimeSpan Position => _engine.IsNull ? TimeSpan.Zero : Seconds(GetDouble(MediaEngine.GetCurrentTime));
+    public TimeSpan Position => _media is null ? TimeSpan.Zero : Seconds(_media.GetCurrentTime());
 
     /// <inheritdoc />
     public double Volume
@@ -87,9 +89,9 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         set
         {
             _volume = Math.Clamp(value, 0.0, 1.0);
-            if (!_engine.IsNull)
+            if (_media is { } media)
             {
-                SetDouble(MediaEngine.SetVolume, _volume);
+                HResult.ThrowIfFailed(media.SetVolume(_volume), "IMFMediaEngine::SetVolume");
             }
         }
     }
@@ -134,19 +136,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             _loaded.Reset();
             CreateEngine();
 
-            var source = Marshal.StringToBSTR(location);
-            try
-            {
-                HResult.ThrowIfFailed(
-                    ((delegate* unmanaged[Stdcall]<void*, nint, int>)Com.Slot(_engine.Pointer, MediaEngine.SetSource))(_engine.Pointer, source),
-                    "IMFMediaEngine::SetSource");
-            }
-            finally
-            {
-                Marshal.FreeBSTR(source);
-            }
-
-            HResult.ThrowIfFailed(Call(MediaEngine.Load), "IMFMediaEngine::Load");
+            HResult.ThrowIfFailed(_media!.SetSource(location), "IMFMediaEngine::SetSource");
+            HResult.ThrowIfFailed(_media.Load(), "IMFMediaEngine::Load");
             if (!_loaded.Wait(OpenTimeout))
             {
                 throw new MediaToolkitNetException(BackendName, $"could not open {uri}: the media engine did not load it within {OpenTimeout.TotalSeconds:0} s", 0);
@@ -157,7 +148,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
                 throw new MediaToolkitNetException(BackendName, $"could not open {uri}: {error}", 0);
             }
 
-            SetDouble(MediaEngine.SetVolume, _volume);
+            HResult.ThrowIfFailed(_media.SetVolume(_volume), "IMFMediaEngine::SetVolume");
             StartPump();
         }
         catch
@@ -177,31 +168,31 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     public void Play()
     {
         Require();
-        HResult.ThrowIfFailed(Call(MediaEngine.Play), "IMFMediaEngine::Play");
+        HResult.ThrowIfFailed(_media!.Play(), "IMFMediaEngine::Play");
         TransitionTo(PlaybackState.Playing);
     }
 
     /// <inheritdoc />
     public void Pause()
     {
-        if (_engine.IsNull || State != PlaybackState.Playing)
+        if (_media is not { } media || State != PlaybackState.Playing)
         {
             return;
         }
 
-        HResult.ThrowIfFailed(Call(MediaEngine.Pause), "IMFMediaEngine::Pause");
+        HResult.ThrowIfFailed(media.Pause(), "IMFMediaEngine::Pause");
         TransitionTo(PlaybackState.Paused);
     }
 
     /// <inheritdoc />
     public void Stop()
     {
-        if (_engine.IsNull || State == PlaybackState.Faulted)
+        if (_media is not { } media || State == PlaybackState.Faulted)
         {
             return;
         }
 
-        HResult.ThrowIfFailed(Call(MediaEngine.Pause), "IMFMediaEngine::Pause");
+        HResult.ThrowIfFailed(media.Pause(), "IMFMediaEngine::Pause");
         Seek(TimeSpan.Zero);
         TransitionTo(PlaybackState.Stopped);
     }
@@ -218,11 +209,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         var wasEnded = State == PlaybackState.Ended;
         if (wasEnded)
         {
-            HResult.ThrowIfFailed(Call(MediaEngine.Pause), "IMFMediaEngine::Pause");
+            HResult.ThrowIfFailed(_media!.Pause(), "IMFMediaEngine::Pause");
         }
 
         _seeked.Reset();
-        SetDouble(MediaEngine.SetCurrentTime, Math.Max(position.TotalSeconds, 0));
+        HResult.ThrowIfFailed(_media!.SetCurrentTime(Math.Max(position.TotalSeconds, 0)), "IMFMediaEngine::SetCurrentTime");
 
         // A seek finishes asynchronously; the position is the target once it has.
         _seeked.Wait(TimeSpan.FromSeconds(3));
@@ -271,13 +262,6 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
     }
 
-    private int Call(int slot) => ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(_engine.Pointer, slot))(_engine.Pointer);
-
-    private double GetDouble(int slot) => ((delegate* unmanaged[Stdcall]<void*, double>)Com.Slot(_engine.Pointer, slot))(_engine.Pointer);
-
-    private void SetDouble(int slot, double value) =>
-        HResult.ThrowIfFailed(((delegate* unmanaged[Stdcall]<void*, double, int>)Com.Slot(_engine.Pointer, slot))(_engine.Pointer, value), "IMFMediaEngine");
-
     // A D3D11 device the engine draws its frames into, handed over through a DXGI device manager, then the engine itself.
     private void CreateEngine()
     {
@@ -302,6 +286,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
                 factory.Pointer, 0, attributes, &engine),
             "IMFMediaEngineClassFactory::CreateInstance");
         _engine = new ComPtr(engine);
+        _media = ComRef<IMFMediaEngine>.Borrow(engine).Value;
     }
 
     private void CreateDevice()
@@ -360,16 +345,14 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
 
     private void StartPump()
     {
-        if (((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(_engine.Pointer, MediaEngine.HasVideo))(_engine.Pointer) == 0)
+        if (!_media!.HasVideo())
         {
             return;
         }
 
         uint width;
         uint height;
-        HResult.ThrowIfFailed(
-            ((delegate* unmanaged[Stdcall]<void*, uint*, uint*, int>)Com.Slot(_engine.Pointer, MediaEngine.GetNativeVideoSize))(_engine.Pointer, &width, &height),
-            "IMFMediaEngine::GetNativeVideoSize");
+        HResult.ThrowIfFailed(_media.GetNativeVideoSize(&width, &height), "IMFMediaEngine::GetNativeVideoSize");
         _width = (int)width;
         _height = (int)height;
 
@@ -409,7 +392,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             while (!token.IsCancellationRequested)
             {
                 long time;
-                var due = ((delegate* unmanaged[Stdcall]<void*, long*, int>)Com.Slot(_engine.Pointer, MediaEngine.OnVideoStreamTick))(_engine.Pointer, &time) == HResult.Ok;
+                var due = _media!.OnVideoStreamTick(&time) == HResult.Ok;
                 if (due && State == PlaybackState.Playing)
                 {
                     Deliver(new TimeSpan(time), token);
@@ -429,8 +412,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private void Deliver(TimeSpan timestamp, CancellationToken token)
     {
         var rectangle = stackalloc int[4] { 0, 0, _width, _height };
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void*, int*, void*, int>)Com.Slot(_engine.Pointer, MediaEngine.TransferVideoFrame))(
-            _engine.Pointer, _target.Pointer, null, rectangle, null);
+        var hr = _media!.TransferVideoFrame(_target.Pointer, null, rectangle, null);
         if (HResult.Failed(hr) || VideoFrameDecoded is not { } handler || token.IsCancellationRequested)
         {
             return;
@@ -527,9 +509,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         _stopPump?.Dispose();
         _stopPump = null;
 
-        if (!_engine.IsNull)
+        if (_media is { } media)
         {
-            Call(MediaEngine.Shutdown);
+            media.Shutdown();
+            _media = null;
+            ((ComObject)(object)media).FinalRelease(); // the wrapper's own reference, now rather than when it is collected
             _engine.Dispose();
         }
 

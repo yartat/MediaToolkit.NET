@@ -29,20 +29,7 @@ internal static unsafe partial class MediaEngine
     // IMFMediaEngineClassFactory: CreateInstance 3.
     public const int FactoryCreateInstance = 3;
 
-    // IMFMediaEngine (IUnknown 0-2).
-    public const int SetSource = 6;
-    public const int Load = 12;
-    public const int GetCurrentTime = 16;
-    public const int SetCurrentTime = 17;
-    public const int GetDuration = 19;
-    public const int Play = 32;
-    public const int Pause = 33;
-    public const int SetVolume = 37;
-    public const int HasVideo = 38;
-    public const int GetNativeVideoSize = 40;
-    public const int Shutdown = 42;
-    public const int TransferVideoFrame = 43;
-    public const int OnVideoStreamTick = 44;
+    // IMFMediaEngine itself is the generated interface of IMFMediaEngine.cs, not slot constants.
 
     // IMFDXGIDeviceManager: ResetDevice 7. ID3D10Multithread: SetMultithreadProtected 5.
     public const int ManagerResetDevice = 7;
