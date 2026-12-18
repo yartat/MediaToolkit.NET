@@ -44,7 +44,8 @@ internal static unsafe class WasapiStreams
     /// Opens the device alone, event driven: the buffer and the period are the same, and each event hands over one whole
     /// buffer. A <paramref name="duration"/> shorter than the device's minimum becomes the minimum. Returns the buffer's frames.
     /// </summary>
-    public static uint InitializeExclusive(void* device, ref ComPtr client, AudioFormat format, TimeSpan duration, nint ready)
+    public static uint InitializeExclusive(
+        void* device, ref ComPtr client, AudioFormat format, TimeSpan duration, nint ready, WasapiStreamOptions options = default)
     {
         MediaToolkitNetException Refused() => new(
             WasapiDeviceEnumerator.BackendName,
@@ -68,6 +69,7 @@ internal static unsafe class WasapiStreams
             client.Dispose();
             HResult.ThrowIfFailed(Wasapi.Activate(device, WinGuids.IAudioClient, out var again), "IMMDevice::Activate(IAudioClient)");
             client = new ComPtr(again);
+            SetOptions(client.Pointer, options);
             hr = Wasapi.Initialize(client.Pointer, AudioShareMode.Exclusive, Wasapi.StreamFlagsEventCallback, period, period, &wave.Format);
         }
 
@@ -130,6 +132,36 @@ internal static unsafe class WasapiStreams
                 Com.Slot(client3, Client3GetSharedModeEnginePeriod))(client3, mix, &usual, &step, &shortest, &longest),
             "IAudioClient3::GetSharedModeEnginePeriod");
         return new AudioEnginePeriods(usual, step, shortest, longest);
+    }
+
+    // IID_IAudioClient2; IsOffloadCapable 15, SetClientProperties 16. AudioClientProperties is cbSize, bIsOffload, eCategory, Options.
+    private static readonly Guid AudioClient2 = new("726778CD-F60A-4eda-82DE-E47610CD78AA");
+    private const int Client2SetClientProperties = 16;
+    private const int StreamOptionsRaw = 1;
+
+    /// <summary>Tells Windows what the stream is for. It must come before <c>Initialize</c>; the defaults send nothing.</summary>
+    public static void SetOptions(void* client, WasapiStreamOptions options)
+    {
+        if (options == default)
+        {
+            return;
+        }
+
+        void* raw;
+        var iid = AudioClient2;
+        HResult.ThrowIfFailed(
+            ((delegate* unmanaged[Stdcall]<void*, Guid*, void**, int>)Com.Slot(client, 0))(client, &iid, &raw),
+            "QueryInterface(IAudioClient2), which needs Windows 8.1");
+        using var client2 = new ComPtr(raw);
+
+        var properties = stackalloc int[4];
+        properties[0] = 16;
+        properties[1] = 0;
+        properties[2] = (int)options.Category;
+        properties[3] = options.Raw ? StreamOptionsRaw : 0;
+        HResult.ThrowIfFailed(
+            ((delegate* unmanaged[Stdcall]<void*, int*, int>)Com.Slot(client2.Pointer, Client2SetClientProperties))(client2.Pointer, properties),
+            $"IAudioClient2::SetClientProperties (category {options.Category}, raw {options.Raw})");
     }
 
     /// <summary>The IAudioClock of an initialised client.</summary>

@@ -55,7 +55,9 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     /// When true the device is a render endpoint captured in loopback mode.
     /// </param>
     /// <param name="mode">How to share the endpoint; the other parameters are as for shared mode.</param>
-    public WasapiCapture(AudioCaptureSettings settings, bool loopback = false, WasapiMode mode = WasapiMode.Shared)
+    /// <param name="options">The category and raw mode to tell Windows about before the stream is opened.</param>
+    public WasapiCapture(
+        AudioCaptureSettings settings, bool loopback = false, WasapiMode mode = WasapiMode.Shared, WasapiStreamOptions options = default)
     {
         if (loopback && mode != WasapiMode.Shared)
         {
@@ -78,11 +80,12 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 Wasapi.Activate(_device.Pointer, WinGuids.IAudioClient, out var client),
                 "IMMDevice::Activate(IAudioClient)");
             _client = new ComPtr(client);
+            WasapiStreams.SetOptions(_client.Pointer, options);
 
             if (mode == WasapiMode.Exclusive)
             {
                 PeriodFrames = WasapiStreams.InitializeExclusive(
-                    _device.Pointer, ref _client, settings.Format, settings.BufferDuration, _dataReady.SafeWaitHandle.DangerousGetHandle());
+                    _device.Pointer, ref _client, settings.Format, settings.BufferDuration, _dataReady.SafeWaitHandle.DangerousGetHandle(), options);
                 Format = settings.Format;
                 _blockAlign = Format.Channels * Format.SampleFormat.BytesPerSample();
             }

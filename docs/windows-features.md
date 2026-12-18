@@ -20,7 +20,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Exclusive mode | yes | `WasapiMode.Exclusive`, capture and render, event driven |
 | Low latency (`IAudioClient3`) | yes | `WasapiMode.LowLatencyShared`, `GetEnginePeriods`; mix format only |
 | Stream position and clock (`IAudioClock`) | yes | `WasapiRenderer.Position` and `Latency`; capture gives no device position |
-| Stream categories, raw mode, ducking | no | |
+| Stream categories and raw mode | yes | `WasapiStreamOptions` on `WasapiRenderer` and `WasapiCapture`; what they change in the sound is not measured |
+| Ducking (`IAudioSessionControl2::SetDuckingPreference`) | no | |
 | Capture effects (echo and noise suppression) | no | |
 | Spatial sound (`ISpatialAudioClient`) | no | |
 | XAudio2, MIDI | no | |

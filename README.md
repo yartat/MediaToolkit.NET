@@ -743,6 +743,19 @@ How short a period is depends on the driver, and a driver may offer short period
 Loopback exists in shared mode only. `wasapi-modes` in the sample shows what the default endpoints offer and plays a tone in
 each mode.
 
+**Category and raw mode.** Both constructors take `WasapiStreamOptions`, which tells Windows what the stream is for before it
+is opened (`IAudioClient2::SetClientProperties`): an `AudioStreamCategory` (`Media`, `Communications`, `Movie`, `GameChat`, `Speech`
+and the rest), which decides the effects and the ducking Windows applies, and `Raw`, which asks for the signal without the
+driver's own processing. A driver without a raw mode refuses to open the stream with `AUDCLNT_E_RAW_MODE_UNSUPPORTED`, and nothing
+is opened without it. Windows also refuses a category in the wrong direction when the stream is opened: playback does not take the
+three speech categories of microphones, and capture does not take `Alerts`, `SoundEffects`, `GameEffects`, `GameMedia` or `Movie`.
+
+```csharp
+var options = new WasapiStreamOptions(AudioStreamCategory.Communications);
+using var call = new WasapiCapture(AudioCaptureSettings.Default, options: options);
+using var music = new WasapiRenderer(AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Media, Raw: true));
+```
+
 **Playback position.** `WasapiRenderer.Position` is how much of what `Write` took has been played, by the device's own
 clock, and `Latency` how much is still queued, which is how long it takes for what is written now to be heard; both work in
 all three modes and go back to zero on `Stop`. Silence, whether added by the renderer or played because no data came, is
