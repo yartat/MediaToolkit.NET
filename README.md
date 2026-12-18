@@ -722,6 +722,10 @@ player.Play();                                                       // from the
 `MediaToolkitNetBackends.CreatePlayer` still prefers mpv; ask for this one directly or through `WindowsBackend`.
 `mf-play <file>` in the sample tries it.
 
+**Over HTTP.** `MediaFoundationProber`, `MediaFoundationTranscoder` and `MediaFoundationPlayer` take an `http://` address where they
+take a path, with nothing to switch on: Media Foundation reads it in byte ranges and seeks in it, so the server has to answer
+`Range` requests. An address that does not answer is reported with a Windows code, after several seconds. There is no RTSP.
+
 **Low latency and exclusive mode.** `WasapiRenderer` and `WasapiCapture` take a `WasapiMode`: `Shared` (the default),
 `LowLatencyShared` (the short periods of `IAudioClient3`, in the device's mix format) or `Exclusive` (the device alone, with
 nothing mixed or converted). In the two new modes the format asked for is used as it is or refused; `PeriodFrames` says what the

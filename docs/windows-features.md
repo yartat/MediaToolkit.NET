@@ -58,7 +58,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Hardware decoding with D3D11 (DXVA), zero copy | partial | transcoder only, `direct3D: true`, off by default (see its crashes); no textures for callers |
 | GPU video processor (scaling, colour, deinterlacing) | partial | scaling and colour in the transcoder with `direct3D: true`; deinterlacing not checked |
 | Fragmented MP4 | yes | `MediaFoundationRecorder(fragmented: true)`; the transcoder does not write it |
-| Network sources (HTTP, RTSP) | no | neither implemented nor tried |
+| Network sources (HTTP) | yes | nothing to add: `MediaFoundationProber`, `MediaFoundationTranscoder` and `MediaFoundationPlayer` pass an address to Media Foundation, which reads it in byte ranges; tried over the loopback only, not HTTPS |
+| Network sources (RTSP) | no | Media Foundation has no RTSP source |
 
 ## Playback
 
