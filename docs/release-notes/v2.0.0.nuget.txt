@@ -4,7 +4,9 @@ The shared interfaces are unchanged. Every feature is checked at run time (FFmpe
 still runs on FFmpeg 7.1.
 
 UPGRADING FROM 1.0.0 (there is no 1.1.0 release):
-- FFmpegDecoder.Open has a new optional parameter, nativeDsd: recompile assemblies built against 1.0.0.
+- FFmpegDecoder.Open and the WasapiCapture, WasapiRenderer and MediaFoundationRecorder constructors have new optional
+  parameters: recompile assemblies built against 1.0.0.
+- The raw COM helpers Mf, DsNative, Wasapi and WasapiDeviceEnumerator.OpenDevice are no longer public.
 - WindowsBackend now declares Probing, Transcoding and Playback, GStreamerBackend now declares Recording and Playback.
 - A file mpv cannot play now raises MpvPlayer.Failed.
 
@@ -24,7 +26,7 @@ MediaFoundationTranscoder, and MediaFoundationPlayer (Media Engine; Windows play
 after mpv and FFmpeg in Select(Playback)).
 
 ADDED TO MediaToolkitNet.GStreamer: pipelines built by hand (GStreamerPipeline.Create, Add, AddBin and Remove, GStreamerElement.Link and Unlink),
-encoded data from appsink (GStreamerSink.TryPullData), seeking a range at a rate (GStreamerPipeline.Seek), element introspection (GStreamerElements.Describe, GetPadValue, GetElement, typed message Details, AddDataProbe), frame stepping, shared clocks and latency, latency, seeking and buffering queries, custom events and ForceKeyFrame, element ranks and plugin scanning, parsed QoS, progress and TOC messages, the debug log (GStreamerLog), mixer inputs and layers added and removed while running, property animation, input switching, a pre-record gate, a device monitor (GStreamerDeviceMonitor), stream collection messages, an RTSP server (GStreamerRtspServer, needs gst-rtsp-server; no authentication), WebRTC with WHIP and WHEP (GStreamerWebRtcPeer; not yet tried against a browser or media server), pushing memory without copying it (PushNoCopy, PushDmaBuf, DmaBufFd), in-place transform elements written in .NET (GStreamerTransform), editing files on a timeline with GStreamer Editing Services (GStreamerTimeline: layers, cross-fades, rendering at 1280x720 and 30 fps; needs libges-1.0), pad probes (AddProbe) and changes to a playing pipeline (SyncStateWithPipeline, ReleasePad), typed GStreamerCaps and GStreamerStructure, action signals (GStreamerElement.Emit), GStreamerPipeline.EndOfStream, a message bus with a mask (pipeline.Bus), handlers for any signal
+encoded data from appsink (GStreamerSink.TryPullData), seeking a range at a rate (GStreamerPipeline.Seek), element introspection (GStreamerElements.Describe, GetPadValue, GetElement, typed message Details, AddDataProbe), frame stepping, shared clocks, latency, seeking and buffering queries, custom events and ForceKeyFrame, element ranks and plugin scanning, parsed QoS, progress and TOC messages, the debug log (GStreamerLog), mixer inputs and layers added and removed while running, property animation, input switching, a pre-record gate, a device monitor (GStreamerDeviceMonitor), stream collection messages, an RTSP server (GStreamerRtspServer, needs gst-rtsp-server; no authentication), WebRTC with WHIP and WHEP (GStreamerWebRtcPeer; not yet tried against a browser or media server), pushing memory without copying it (PushNoCopy, PushDmaBuf, DmaBufFd), in-place transform elements written in .NET (GStreamerTransform), editing files on a timeline with GStreamer Editing Services (GStreamerTimeline: layers, cross-fades, rendering at 1280x720 and 30 fps; needs libges-1.0), pad probes (AddProbe) and changes to a playing pipeline (SyncStateWithPipeline, ReleasePad), typed GStreamerCaps and GStreamerStructure, action signals (GStreamerElement.Emit), GStreamerPipeline.EndOfStream, a message bus with a mask (pipeline.Bus), handlers for any signal
 (GStreamerElement.Connect), appsrc (GStreamerSource: PushVideo, PushAudio, Push, EndOfStream), typed properties
 (SetValue, GetValue), GStreamerRecorder (an IMediaRecorder; EncoderName picks a hardware encoder, SegmentDuration cuts
 the recording into files, and the output can be an HLS playlist or an srt:// stream) GStreamerRecorder.AddOutput (one encoding to several files, HLS and SRT), GStreamerAudioMixer (audiomixer: inputs with their own volume and mute), GStreamerPipeline.ToDot (the graph as Graphviz text), GStreamerCompositor (layers with place, size, alpha and order, changeable while it runs; SetPadValue sets a pad's property),
@@ -53,12 +55,12 @@ KNOWN LIMITS
 - A bitstream filter graph takes graph filters only (lcevc_merge, source, sink).
 - DSD is decoder-level only; readers, recorder and transcoders stay PCM (DSD files decode to float there, as before).
 - Tile grid and layered video group parameters were not tested against a real file; IAMF groups were.
-- Not covered: Linux and macOS with FFmpeg 8 or 9.
+- Not covered: FFmpeg 8.x, and macOS.
 - Windows: device notification events are registered but never fired in the tests; rotated monitors, hiding the capture
   border, a window on another GPU and a protected window are not covered; the Media Foundation AAC encoder takes only 44.1
   and 48 kHz, one or two channels and 96 to 192 kb/s.
 - GStreamer screen capture is X11 only and was tried on WSLg with the test's own windows; the X error handler is process-wide.
 - GStreamer: the recorder converts nothing for the caller and takes no subtitles; only NVENC is mapped among hardware
-  encoders (it refuses frames under 160x64). Streaming covers HLS and SRT over the loopback only; RTMP, RTSP and UDP are
-  not offered, and SRT in live mode can drop frames on a real network. Window output is X11 only and the sound test is tied to WSLg. Nothing
+  encoders (it refuses frames under 160x64). Streaming covers HLS and SRT over the loopback only; the recorder offers no RTMP,
+  RTSP or UDP output, and SRT in live mode can drop frames on a real network. Window output is X11 only and the sound test is tied to WSLg. Nothing
   GStreamer has run on macOS or Windows.

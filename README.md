@@ -8,18 +8,17 @@
 Low-level wrappers over the native media stacks for .NET 10, plus one
 cross-platform API on top of them.
 
-All interop goes through `[LibraryImport]` and unmanaged function pointers. COM
-on Windows is called **directly through vtable slots**
-(`delegate* unmanaged[Stdcall]`), without `[ComImport]` or the built-in COM
-marshaller: the exact signature stays visible at the call site, and the code
-remains AOT- and trim-safe.
+All interop goes through `[LibraryImport]`, unmanaged function pointers and, for
+COM on Windows, **source-generated interfaces** (`[GeneratedComInterface]`),
+without `[ComImport]` or the built-in COM marshaller, so the code remains AOT-
+and trim-safe.
 
 ## Layout
 
 | Project | Wraps |
 |---|---|
 | `MediaToolkitNet.Abstractions` | Abstractions: devices, formats, frames, player, capture, recording, probing, transcoding. No dependencies. |
-| `MediaToolkitNet.Interop` | Native library loading, UTF-8, `ComPtr` and vtable access. |
+| `MediaToolkitNet.Interop` | Native library loading, UTF-8, COM pointers (`ComPtr`, `ComRef<T>`). |
 | `MediaToolkitNet.FFmpeg` | libavformat / libavcodec / libavutil / libswscale / libswresample / libavdevice |
 | `MediaToolkitNet.Mpv` | libmpv (client API) |
 | `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow (devices, filter graph, Sample Grabber) |
@@ -37,7 +36,7 @@ remains AOT- and trim-safe.
 | Video capture | `IMFSourceReader` | V4L2 mmap; X11 screen (GStreamer) | `AVCaptureSession` | — | — |
 | Audio capture | WASAPI (+ loopback) | ALSA / PulseAudio | AudioQueue | — | — |
 | Audio render | WASAPI | ALSA / PulseAudio | AudioQueue | — | — |
-| Playback | — | GStreamer `playbin3` | `AVPlayer` | decode to frames | full |
+| Playback | Media Engine | GStreamer `playbin3` | `AVPlayer` | decode to frames | full |
 | Recording to file | `IMFSinkWriter` | GStreamer | — | encode + mux | — |
 | Filter graph | DirectShow + Sample Grabber | GStreamer pipeline | — | libavfilter | `vf` / `af` chains |
 | Probing a file | Media Foundation | GstDiscoverer | — | libavformat | track list |
@@ -45,8 +44,8 @@ remains AOT- and trim-safe.
 | Reading frames from a file | — | — | — | `FFmpegMediaReader` | — |
 
 A dash means the backend does not take that role: FFmpeg owns no audio output,
-mpv never hands frames back, and on macOS writing files is the FFmpeg backend's
-job.
+mpv renders playback itself and hands back a frame only when asked for a
+screenshot, and on macOS writing files is the FFmpeg backend's job.
 
 ## Getting started
 
@@ -1089,7 +1088,8 @@ libmpv frees its own. A libmpv without the node API throws `NotSupportedExceptio
 ## Transcoding
 
 A transcode is described once, as a `TranscodeRequest`, and run by whichever
-backend accepts it: FFmpeg first, then GStreamer, then mpv. The request names
+backend accepts it: FFmpeg first, then GStreamer, mpv and Media Foundation (see
+*Windows features* for what that one does). The request names
 inputs, an output, and what each output stream does with an input stream —
 copy it, re-encode it, convert subtitles, burn them in — plus a trim, tags and
 chapters. With no streams named it copies every video, audio and subtitle
@@ -1118,7 +1118,7 @@ Every backend starts from the same `TranscodePlan`, which resolves the
 selectors against what the inputs contain and finds the mistakes no backend can
 fix. Each backend then says what it cannot do, through `Validate`, before
 anything is written; when every backend refuses, the exception carries every
-refusal. The three differ a good deal:
+refusal. The three that run everywhere differ a good deal:
 
 | | FFmpeg | GStreamer | mpv |
 |---|:---:|:---:|:---:|
@@ -1204,9 +1204,12 @@ The GStreamer and mpv backends take a URL as they always did. If a job may run o
 either, check the input yourself before handing it over.
 
 Sample commands: `backends`, `devices [audio|video|all|dshow]`, `probe`, `play`,
-`decode`, `rec-audio`, `rec-video`, `rec-file`, `rec-audio-file`, `encoders`,
-`ds-filters`, `ds-graph`, `ds-grab`, `av-filters`, `av-filter`, `gst-elements`,
-`gst-run`, `transcode`, `read`, `mpv-args`, `gst-args`.
+`decode`, `transcode`, `read`, `mpv-args`, `gst-args`, `encoders`, `rec-audio`,
+`rec-video`, `rec-file`, `rec-audio-file`, `av-filters`, `av-filter`; on Windows
+`ds-filters`, `ds-graph`, `ds-grab`, `desktop`, `window`, `proc-audio`,
+`wasapi-modes`, `mf-play`, `mf-bench`, `tags`, `thumbnail`, `image`; for
+GStreamer `gst-elements`, `gst-run`, `gst-dot`, `gst-play`, `gst-rec`, `gst-mix`,
+`gst-compose`, `gst-screen`.
 
 ## Tests
 
@@ -1258,12 +1261,12 @@ the system search path — so on Windows put the folder holding `libmpv-2.dll` o
 |---|---|
 | `MediaToolkitNet.All` | Facade: pulls in every backend and picks one at runtime |
 | `MediaToolkitNet.Abstractions` | Abstractions only; no native code, no dependencies |
-| `MediaToolkitNet.Interop` | Native loading, UTF-8 marshalling, COM vtable access |
+| `MediaToolkitNet.Interop` | Native loading, UTF-8 marshalling, COM pointers |
 | `MediaToolkitNet.FFmpeg` | FFmpeg 7.x, 8.x or 9.x: demux, decode, encode, mux, filter graphs, probing, transcoding, frame reader |
 | `MediaToolkitNet.Mpv` | libmpv: playback, filter chains, probing, transcoding |
-| `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow |
+| `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow, screen and window capture, shell and picture files |
 | `MediaToolkitNet.Linux` | V4L2, ALSA, PulseAudio |
-| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, probing, transcoding, recording, playback, screen capture |
+| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, probing, transcoding, recording, playback, screen capture, mixer, compositor, RTSP server, WebRTC, timeline editing |
 | `MediaToolkitNet.MacOS` | AVFoundation, CoreAudio |
 
 ```bash
@@ -1327,14 +1330,14 @@ which depends on struct layout. The layout of a bare channel count comes from
 `av_channel_layout_default` rather than from a table of our own, because four
 channels are quad and not 3.1.
 
-**Vtable slots and GUIDs are verified.** The Windows backend calls COM by slot
-number, and the numbering counts every method of every base interface
-(`IMFAttributes` occupies slots 3–32, so `IMFSample` starts at 33). A wrong
-number raises no exception — it quietly calls the neighbouring method — so the
-chains were validated by running them against real hardware. GUIDs fail just as
-quietly: two Media Foundation GUIDs written from memory kept video recording
-broken until 0.3.0, so every GUID in the source is now checked against the
-Windows SDK headers.
+**COM declarations and GUIDs are verified.** Every Windows COM interface is
+declared once with `[GeneratedComInterface]`, in the order of the SDK header,
+because the generator numbers the vtable slots from that order. A method in the
+wrong place raises no exception — it quietly calls its neighbour — so the
+declarations were validated by running them against real hardware. GUIDs fail
+just as quietly: two Media Foundation GUIDs written from memory kept video
+recording broken until 0.3.0, so every GUID in the source is now checked against
+the Windows SDK headers.
 
 **Input is untrusted until the caller says otherwise.** A path or URL handed to
 the library often comes from a user. The FFmpeg backend therefore opens local
@@ -1351,8 +1354,8 @@ file beside the output and renames it over the output when the job has finished
 is replaced rather than followed, and a failed, refused or cancelled job leaves
 whatever was at the output path exactly as it was.
 
-**One request, three transcoders.** FFmpeg, GStreamer and mpv share nothing in
-how they transcode, so what is shared is the request and the plan resolved from
+**One request, four transcoders.** FFmpeg, GStreamer, mpv and Media Foundation
+share nothing in how they transcode, so what is shared is the request and the plan resolved from
 it. Each backend then refuses, before writing anything, whatever it cannot do,
 and says why. Their quiet failures are handled where they arise: mpv writes a
 file without the stream whose encoder it lacks and reports success, so the mpv
