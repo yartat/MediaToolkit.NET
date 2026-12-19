@@ -14,6 +14,16 @@ using MediaToolkitNet.Windows.Native;
 
 namespace MediaToolkitNet.Windows;
 
+/// <summary>Which processes <see cref="WasapiCapture.ForProcess"/> listens to.</summary>
+public enum ProcessLoopbackMode
+{
+    /// <summary>The process and every process it started.</summary>
+    IncludeProcessTree = 0,
+
+    /// <summary>Everything the system plays except the process and the processes it started.</summary>
+    ExcludeProcessTree = 1,
+}
+
 /// <summary>
 /// Captures PCM from a WASAPI endpoint in shared mode.
 /// </summary>
@@ -29,9 +39,9 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     private readonly Lock _gate = new();
     private readonly bool _loopback;
 
-    private ComPtr _device;
-    private ComPtr _client;
-    private ComPtr _capture;
+    private ComRef<IMMDevice> _device;
+    private ComRef<IAudioClient> _client;
+    private ComRef<IAudioCaptureClient> _capture;
     private int _blockAlign;
     private Thread? _worker;
     private CancellationTokenSource? _cancellation;
@@ -44,8 +54,18 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     /// <param name="loopback">
     /// When true the device is a render endpoint captured in loopback mode.
     /// </param>
-    public WasapiCapture(AudioCaptureSettings settings, bool loopback = false)
+    /// <param name="mode">How to share the endpoint; the other parameters are as for shared mode.</param>
+    /// <param name="options">The category and raw mode to tell Windows about before the stream is opened.</param>
+    public WasapiCapture(
+        AudioCaptureSettings settings, bool loopback = false, WasapiMode mode = WasapiMode.Shared, WasapiStreamOptions options = default)
     {
+        if (loopback && mode != WasapiMode.Shared)
+        {
+            throw new ArgumentException("loopback capture exists in shared mode only", nameof(mode));
+        }
+
+        Mode = mode;
+
         _loopback = loopback;
 
         // As in the renderer, COM is initialised but never torn back down here.
@@ -56,21 +76,121 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             _device = WasapiDeviceEnumerator.OpenDevice(
                 settings.Device, loopback ? DataFlow.Render : DataFlow.Capture);
 
-            HResult.ThrowIfFailed(
-                Wasapi.Activate(_device.Pointer, WinGuids.IAudioClient, out var client),
-                "IMMDevice::Activate(IAudioClient)");
-            _client = new ComPtr(client);
+            HResult.ThrowIfFailed(Wasapi.Activate(_device.Value, out _client), "IMMDevice::Activate(IAudioClient)");
+            WasapiStreams.SetOptions(_client.Value, options);
 
-            Format = Configure(settings);
+            if (mode == WasapiMode.Exclusive)
+            {
+                PeriodFrames = WasapiStreams.InitializeExclusive(
+                    _device.Value, ref _client, settings.Format, settings.BufferDuration, _dataReady.SafeWaitHandle.DangerousGetHandle(), options);
+                Format = settings.Format;
+                _blockAlign = Format.Channels * Format.SampleFormat.BytesPerSample();
+            }
+            else
+            {
+                Format = Configure(settings);
+            }
 
-            HResult.ThrowIfFailed(
-                Wasapi.GetService(_client.Pointer, WinGuids.IAudioCaptureClient, out var capture),
-                "IAudioClient::GetService(IAudioCaptureClient)");
-            _capture = new ComPtr(capture);
+            WasapiStreams.OptOutOfDucking(_client.Value, options);
+            HResult.ThrowIfFailed(Wasapi.GetService(_client.Value, out _capture), "IAudioClient::GetService(IAudioCaptureClient)");
         }
         catch
         {
             Dispose();
+            throw;
+        }
+    }
+
+    // Wraps a client that has been activated and initialised for event-driven capture elsewhere (process loopback).
+    private WasapiCapture(ComRef<IAudioClient> client, AudioFormat format, int blockAlign)
+    {
+        _loopback = false;
+        Ole32.Initialize();
+        try
+        {
+            _client = client;
+            Format = format;
+            _blockAlign = blockAlign;
+
+            HResult.ThrowIfFailed(
+                _client.Value.SetEventHandle(_dataReady.SafeWaitHandle.DangerousGetHandle()),
+                "IAudioClient::SetEventHandle");
+            HResult.ThrowIfFailed(Wasapi.GetService(_client.Value, out _capture), "IAudioClient::GetService(IAudioCaptureClient)");
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// True when this Windows can capture the sound of one process (<see cref="ForProcess"/>): Windows 10 version 2004
+    /// (build 19041) or newer.
+    /// </summary>
+    public static bool SupportsProcessLoopback => OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041);
+
+    /// <summary>
+    /// Captures what one process, and the processes it started, plays: a game, a browser, a player; or everything
+    /// except that process. Needs no device: it listens to the audio engine, not to an endpoint, and works whichever
+    /// device the process plays through.
+    /// </summary>
+    /// <param name="processId">The process.</param>
+    /// <param name="mode">Whether to capture the process and its children, or the whole system without them.</param>
+    /// <param name="format">
+    /// What to deliver; Windows converts to it. The default is 48 kHz stereo 32-bit float. The sound of a process
+    /// has no format of its own to ask for.
+    /// </param>
+    /// <param name="bufferDuration">The length of the buffer; the default is 20 ms.</param>
+    /// <exception cref="NotSupportedException">This Windows is older than 10 version 2004.</exception>
+    /// <exception cref="MediaToolkitNetException">Windows refused, for instance for a process that does not exist.</exception>
+    public static WasapiCapture ForProcess(
+        int processId,
+        ProcessLoopbackMode mode = ProcessLoopbackMode.IncludeProcessTree,
+        AudioFormat? format = null,
+        TimeSpan? bufferDuration = null)
+    {
+        if (!SupportsProcessLoopback)
+        {
+            throw new NotSupportedException("capturing one process's sound needs Windows 10 version 2004 (build 19041) or newer");
+        }
+
+        ArgumentOutOfRangeException.ThrowIfNegative(processId);
+        Ole32.Initialize();
+
+        // AUDIOCLIENT_ACTIVATION_PARAMS: ActivationType 0 (1 is process loopback), TargetProcessId 4, ProcessLoopbackMode 8.
+        // PROPVARIANT (24 bytes on x64): vt 0 (VT_BLOB is 65), blob.cbSize 8, blob.pBlobData 16.
+        var activation = stackalloc int[3] { 1, processId, (int)mode };
+        var variant = stackalloc byte[24];
+        new Span<byte>(variant, 24).Clear();
+        *(ushort*)variant = 65;
+        *(uint*)(variant + 8) = 12;
+        *(void**)(variant + 16) = activation;
+
+        using var activated = ActivateAudio.Activate("VAD\\Process_Loopback", WinGuids.IAudioClient, variant, TimeSpan.FromSeconds(10));
+        var client = ComRef<IAudioClient>.Borrow(activated.Pointer);
+
+        try
+        {
+            var wanted = format ?? new AudioFormat(48000, 2, SampleFormat.F32);
+            var wave = WaveFormatEx.From(wanted);
+            var duration = bufferDuration is { } d && d > TimeSpan.Zero ? d : TimeSpan.FromMilliseconds(20);
+
+            // A process loopback client has no mix format; it takes the one asked for and converts to it.
+            HResult.ThrowIfFailed(
+                Wasapi.Initialize(
+                    client.Value,
+                    AudioShareMode.Shared,
+                    Wasapi.StreamFlagsLoopback | Wasapi.StreamFlagsEventCallback | Wasapi.StreamFlagsAutoConvertPcm | Wasapi.StreamFlagsSrcDefaultQuality,
+                    duration.Ticks,
+                    0,
+                    &wave),
+                "IAudioClient::Initialize");
+            return new WasapiCapture(client, wanted, wave.BlockAlign);
+        }
+        catch
+        {
+            client.Dispose();
             throw;
         }
     }
@@ -80,6 +200,12 @@ public sealed unsafe class WasapiCapture : IAudioCapture
 
     /// <inheritdoc />
     public AudioFormat Format { get; private set; }
+
+    /// <summary>How the stream shares its endpoint.</summary>
+    public WasapiMode Mode { get; }
+
+    /// <summary>How many sample frames the device delivers at a time; zero for a process loopback.</summary>
+    public uint PeriodFrames { get; private set; }
 
     /// <summary>True when this instance captures the output of a render endpoint.</summary>
     public bool Loopback => _loopback;
@@ -97,7 +223,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     {
         // Loopback capture only works with the endpoint mix format, and shared
         // mode capture is most reliable with it too.
-        HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Pointer, out var mixFormat), "IAudioClient::GetMixFormat");
+        HResult.ThrowIfFailed(Wasapi.GetMixFormat(_client.Value, out var mixFormat), "IAudioClient::GetMixFormat");
 
         try
         {
@@ -113,14 +239,23 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 flags = Wasapi.StreamFlagsLoopback;
             }
 
+            if (Mode == WasapiMode.LowLatencyShared)
+            {
+                PeriodFrames = WasapiStreams.InitializeLowLatency(
+                    _client.Value, mixFormat, settings.BufferDuration, _dataReady.SafeWaitHandle.DangerousGetHandle());
+                _blockAlign = mixFormat->BlockAlign;
+                return Wasapi.ReadFormat(mixFormat);
+            }
+
+            PeriodFrames = WasapiStreams.SharedPeriod(_client.Value, (int)mixFormat->SamplesPerSec);
             HResult.ThrowIfFailed(
-                Wasapi.Initialize(_client.Pointer, AudioShareMode.Shared, flags, duration.Ticks, 0, mixFormat),
+                Wasapi.Initialize(_client.Value, AudioShareMode.Shared, flags, duration.Ticks, 0, mixFormat),
                 "IAudioClient::Initialize");
 
             if (!_loopback)
             {
                 HResult.ThrowIfFailed(
-                    Wasapi.SetEventHandle(_client.Pointer, _dataReady.SafeWaitHandle.DangerousGetHandle()),
+                    _client.Value.SetEventHandle(_dataReady.SafeWaitHandle.DangerousGetHandle()),
                     "IAudioClient::SetEventHandle");
             }
 
@@ -145,7 +280,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 return;
             }
 
-            HResult.ThrowIfFailed(Wasapi.Start(_client.Pointer), "IAudioClient::Start");
+            HResult.ThrowIfFailed(_client.Value.Start(), "IAudioClient::Start");
 
             _cancellation = new CancellationTokenSource();
             var token = _cancellation.Token;
@@ -153,6 +288,9 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             {
                 IsBackground = true,
                 Name = "MediaToolkitNet.WASAPI capture",
+
+                // A few milliseconds of period leave no room to wait behind ordinary threads.
+                Priority = Mode == WasapiMode.Shared ? ThreadPriority.Normal : ThreadPriority.Highest,
             };
             _worker.Start();
         }
@@ -179,8 +317,8 @@ public sealed unsafe class WasapiCapture : IAudioCapture
 
         if (!_client.IsNull)
         {
-            Wasapi.Stop(_client.Pointer);
-            Wasapi.Reset(_client.Pointer);
+            _client.Value.Stop();
+            _client.Value.Reset();
         }
 
         lock (_gate)
@@ -200,19 +338,31 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             while (!token.IsCancellationRequested)
             {
                 // Loopback streams get no events, so they are polled instead.
+                var signalled = false;
                 if (_loopback)
                 {
                     Thread.Sleep(5);
                 }
                 else
                 {
-                    _dataReady.WaitOne(100);
+                    signalled = _dataReady.WaitOne(100);
+                }
+
+                // An exclusive stream has no packet sizes: each event hands over one buffer.
+                if (Mode == WasapiMode.Exclusive)
+                {
+                    if (signalled && !token.IsCancellationRequested)
+                    {
+                        ReadPacket(ref position);
+                    }
+
+                    continue;
                 }
 
                 while (!token.IsCancellationRequested)
                 {
                     HResult.ThrowIfFailed(
-                        Wasapi.GetNextPacketSize(_capture.Pointer, out var packetFrames),
+                        Wasapi.GetNextPacketSize(_capture.Value, out var packetFrames),
                         "IAudioCaptureClient::GetNextPacketSize");
 
                     if (packetFrames == 0)
@@ -220,22 +370,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                         break;
                     }
 
-                    HResult.ThrowIfFailed(
-                        Wasapi.GetCaptureBuffer(_capture.Pointer, out var data, out var frames, out var flags, out _, out _),
-                        "IAudioCaptureClient::GetBuffer");
-
-                    try
-                    {
-                        if (frames > 0)
-                        {
-                            Deliver(data, (int)frames, flags, position);
-                            position += Format.DurationOf(frames);
-                        }
-                    }
-                    finally
-                    {
-                        Wasapi.ReleaseCaptureBuffer(_capture.Pointer, frames);
-                    }
+                    ReadPacket(ref position);
                 }
             }
         }
@@ -250,6 +385,26 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             {
                 Ole32.Uninitialize();
             }
+        }
+    }
+
+    private void ReadPacket(ref TimeSpan position)
+    {
+        HResult.ThrowIfFailed(
+            Wasapi.GetCaptureBuffer(_capture.Value, out var data, out var frames, out var flags, out _, out _),
+            "IAudioCaptureClient::GetBuffer");
+
+        try
+        {
+            if (frames > 0)
+            {
+                Deliver(data, (int)frames, flags, position);
+                position += Format.DurationOf(frames);
+            }
+        }
+        finally
+        {
+            _capture.Value.ReleaseBuffer(frames);
         }
     }
 

@@ -129,6 +129,225 @@ public sealed unsafe class GStreamerSink : IDisposable
     }
 
     /// <summary>
+    /// Takes the next video frame as the texture it is, waiting up to <paramref name="timeout"/>. The sink's caps must
+    /// be <c>video/x-raw(memory:GLMemory),format=RGBA</c>.
+    /// </summary>
+    /// <param name="gl">The context the pipeline was given with <see cref="GStreamerPipeline.UseGl"/>.</param>
+    /// <param name="timeout">How long to wait for a sample; negative waits forever.</param>
+    /// <param name="handler">Receives the texture, whose pixels are ready and stay until it returns.</param>
+    /// <returns>False on a timeout or at the end of the stream.</returns>
+    /// <exception cref="InvalidOperationException">The sink does not deliver RGBA GLMemory.</exception>
+    public bool TryPullGlTexture(GStreamerGlContext gl, TimeSpan timeout, Action<GStreamerGlTexture> handler)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(gl);
+        ArgumentNullException.ThrowIfNull(handler);
+        GstGl.EnsureLoaded();
+
+        var sample = PullInOneMemory(timeout, "GLMemory", out var buffer, out var video);
+        if (sample is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (GstGl.IsGlMemory(Gst.gst_buffer_peek_memory(buffer, 0)) == 0)
+            {
+                throw WrongMemory("GLMemory");
+            }
+
+            var info = stackalloc byte[GstLayout.MapInfoSize];
+            new Span<byte>(info, GstLayout.MapInfoSize).Clear();
+            if (Gst.gst_buffer_map(buffer, info, (int)GstMapFlags.Read | GstGl.MapGl) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                // Mapping may be what fills the texture (glupload uploads lazily), and drawing into it may still be going
+                // on in GStreamer's context: a new point after the map, waited for, makes it visible in the application's.
+                var sync = GstGl.BufferMeta(buffer, GstGl.SyncMetaApi());
+                if (sync is not null)
+                {
+                    GstGl.SetSyncPoint(sync, gl.Shared);
+                    GstGl.WaitCpu(sync, gl.Shared);
+                }
+
+                handler(new GStreamerGlTexture(
+                    **(uint**)(info + GstLayout.MapInfoData), video.Width, video.Height, PresentationTimeOf(buffer)));
+                return true;
+            }
+            finally
+            {
+                Gst.gst_buffer_unmap(buffer, info);
+            }
+        }
+        finally
+        {
+            Gst.gst_mini_object_unref(sample);
+        }
+    }
+
+    /// <summary>
+    /// Takes the next video frame where it is in device memory, waiting up to <paramref name="timeout"/>. The sink's
+    /// caps must be <c>video/x-raw(memory:CUDAMemory),format=RGBA</c>.
+    /// </summary>
+    /// <param name="cuda">The context the pipeline was given with <see cref="GStreamerPipeline.UseCuda"/>.</param>
+    /// <param name="timeout">How long to wait for a sample; negative waits forever.</param>
+    /// <param name="handler">Receives the frame, whose memory is ready and stays until it returns.</param>
+    /// <returns>False on a timeout or at the end of the stream.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The sink does not deliver RGBA CUDAMemory, or the memory is of another CUDA context.
+    /// </exception>
+    public bool TryPullCudaFrame(GStreamerCudaContext cuda, TimeSpan timeout, Action<GStreamerCudaFrame> handler)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(cuda);
+        ArgumentNullException.ThrowIfNull(handler);
+        GstCuda.EnsureLoaded();
+
+        var sample = PullInOneMemory(timeout, "CUDAMemory", out var buffer, out var video);
+        if (sample is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var memory = (byte*)Gst.gst_buffer_peek_memory(buffer, 0);
+            if (GstCuda.IsCudaMemory(memory) == 0)
+            {
+                throw WrongMemory("CUDAMemory");
+            }
+
+            if (GstCuda.Handle(*(void**)(memory + GstCuda.MemoryContext)) != cuda.Handle)
+            {
+                throw new InvalidOperationException(
+                    "the memory belongs to another CUDA context; give the pipeline this one with UseCuda before Play.");
+            }
+
+            var layout = memory + GstCuda.MemoryInfo;
+            var pitch = *(int*)(layout + GstCuda.InfoStride);
+            if (*(int*)(layout + GstCuda.InfoWidth) != video.Width || pitch < video.Width * 4)
+            {
+                throw new MediaToolkitNetException(GstConstants.BackendName, "GstCudaMemory is not laid out as expected", 0);
+            }
+
+            var info = stackalloc byte[GstLayout.MapInfoSize];
+            new Span<byte>(info, GstLayout.MapInfoSize).Clear();
+            if (Gst.gst_buffer_map(buffer, info, (int)GstMapFlags.Read | GstCuda.MapCuda) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                // The map may start an upload, and the work runs on GStreamer's stream.
+                GstCuda.Sync(memory);
+                handler(new GStreamerCudaFrame(
+                    *(nint*)(info + GstLayout.MapInfoData), pitch, video.Width, video.Height, PresentationTimeOf(buffer)));
+                return true;
+            }
+            finally
+            {
+                Gst.gst_buffer_unmap(buffer, info);
+            }
+        }
+        finally
+        {
+            Gst.gst_mini_object_unref(sample);
+        }
+    }
+
+    // The next sample, when it is RGBA video in one memory of the caps' kind; null when there is none. The caller
+    // releases it.
+    private void* PullInOneMemory(TimeSpan timeout, string kind, out void* buffer, out VideoFormat video)
+    {
+        buffer = null;
+        video = default;
+        var sample = Gst.gst_app_sink_try_pull_sample(_element.Handle, Nanoseconds(timeout));
+        if (sample is null)
+        {
+            return null;
+        }
+
+        var caps = Gst.gst_sample_get_caps(sample);
+        buffer = Gst.gst_sample_get_buffer(sample);
+        if (caps is not null && buffer is not null)
+        {
+            var format = GstMediaFormat.From(caps);
+            if (format.Video is { PixelFormat: PixelFormat.Rgba32 } rgba && Gst.gst_buffer_n_memory(buffer) == 1
+                && format.Caps.Contains($"memory:{kind}", StringComparison.Ordinal))
+            {
+                video = rgba;
+                return sample;
+            }
+        }
+
+        Gst.gst_mini_object_unref(sample);
+        throw WrongMemory(kind);
+    }
+
+    private static InvalidOperationException WrongMemory(string kind) =>
+        new($"the sink does not deliver video/x-raw(memory:{kind}),format=RGBA.");
+
+    private static TimeSpan? PresentationTimeOf(void* buffer)
+    {
+        var pts = GstLayout.PtsOfBuffer(buffer);
+        return pts == GstConstants.ClockTimeNone ? null : new TimeSpan((long)pts / GstConstants.NanosecondsPerTick);
+    }
+    /// <summary>
+    /// Takes the next sample as the bytes it is, encoded or raw, with its times and flags: how packets of an encoder or
+    /// a parser are read.
+    /// </summary>
+    /// <param name="timeout">How long to wait for a sample; negative waits forever.</param>
+    /// <param name="handler">Receives the data, which is valid only for the call.</param>
+    /// <returns>False on a timeout or at the end of the stream.</returns>
+    public bool TryPullData(TimeSpan timeout, GStreamerDataHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var sample = Gst.gst_app_sink_try_pull_sample(_element.Handle, Nanoseconds(timeout));
+        if (sample is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            var buffer = Gst.gst_sample_get_buffer(sample);
+            if (buffer is null)
+            {
+                return false;
+            }
+
+            var info = stackalloc byte[GstLayout.MapInfoSize];
+            new Span<byte>(info, GstLayout.MapInfoSize).Clear();
+            if (Gst.gst_buffer_map(buffer, info, (int)GstMapFlags.Read) == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                handler(GStreamerData.Of(buffer, info, Gst.gst_sample_get_caps(sample)));
+                return true;
+            }
+            finally
+            {
+                Gst.gst_buffer_unmap(buffer, info);
+            }
+        }
+        finally
+        {
+            Gst.gst_mini_object_unref(sample);
+        }
+    }
+
+    /// <summary>
     /// Takes the next sample, whatever it carries, and hands it to the handler
     /// for its kind.
     /// </summary>
@@ -383,6 +602,43 @@ public readonly record struct GstMediaFormat(
         "UYVY" => PixelFormat.Uyvy422,
         _ => PixelFormat.Unknown,
     };
+
+    /// <summary>The caps text for raw video of a format, such as <c>video/x-raw,format=BGRA,width=64,height=48,framerate=25/1</c>.</summary>
+    public static string CapsOf(VideoFormat format)
+    {
+        var name = format.PixelFormat switch
+        {
+            PixelFormat.Bgr24 => "BGR",
+            PixelFormat.Rgb24 => "RGB",
+            PixelFormat.Bgra32 => "BGRA",
+            PixelFormat.Rgba32 => "RGBA",
+            PixelFormat.Yuv420P => "I420",
+            PixelFormat.Yuv422P => "Y42B",
+            PixelFormat.Yuv444P => "Y444",
+            PixelFormat.Nv12 => "NV12",
+            PixelFormat.Yuyv422 => "YUY2",
+            PixelFormat.Uyvy422 => "UYVY",
+            _ => throw new MediaToolkitNetException(GstConstants.BackendName, $"the pixel format {format.PixelFormat} has no GStreamer raw video name.", 0),
+        };
+        var rate = format.FrameRate.Denominator > 0 && format.FrameRate.Numerator > 0 ? format.FrameRate : new Rational(0, 1);
+        return $"video/x-raw,format={name},width={format.Width},height={format.Height},framerate={rate.Numerator}/{rate.Denominator}";
+    }
+
+    /// <summary>The caps text for raw audio of a format, such as <c>audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2</c>.</summary>
+    public static string CapsOf(AudioFormat format)
+    {
+        var name = format.SampleFormat switch
+        {
+            SampleFormat.U8 or SampleFormat.U8Planar => "U8",
+            SampleFormat.S16 or SampleFormat.S16Planar => "S16LE",
+            SampleFormat.S32 or SampleFormat.S32Planar => "S32LE",
+            SampleFormat.F32 or SampleFormat.F32Planar => "F32LE",
+            SampleFormat.F64 or SampleFormat.F64Planar => "F64LE",
+            _ => throw new MediaToolkitNetException(GstConstants.BackendName, $"the sample format {format.SampleFormat} has no GStreamer raw audio name.", 0),
+        };
+        var layout = format.SampleFormat.IsPlanar() ? "non-interleaved" : "interleaved";
+        return $"audio/x-raw,format={name},layout={layout},rate={format.SampleRate},channels={format.Channels}";
+    }
 
     /// <summary>Maps a GStreamer raw audio format name onto a toolkit sample format.</summary>
     /// <param name="name">The caps format, for example <c>S16LE</c>.</param>

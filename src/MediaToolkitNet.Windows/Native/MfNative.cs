@@ -25,6 +25,15 @@ public static unsafe partial class MfApi
     /// <summary>MF_SOURCE_READER_FIRST_AUDIO_STREAM.</summary>
     public const uint FirstAudioStream = 0xFFFFFFFD;
 
+    /// <summary>MF_SOURCE_READER_ALL_STREAMS, also MF_SOURCE_READER_ANY_STREAM.</summary>
+    public const uint AllStreams = 0xFFFFFFFE;
+
+    /// <summary>MF_SOURCE_READER_MEDIASOURCE, the source itself rather than one of its streams.</summary>
+    public const uint MediaSource = 0xFFFFFFFF;
+
+    /// <summary>MF_E_INVALIDSTREAMNUMBER, which ends an enumeration of streams.</summary>
+    public const int InvalidStreamNumber = unchecked((int)0xC00D36B3);
+
     /// <summary>MF_SOURCE_READERF_ENDOFSTREAM.</summary>
     public const uint EndOfStream = 0x00000002;
 
@@ -161,141 +170,101 @@ public static unsafe partial class MfApi
 }
 
 /// <summary>
-/// Vtable wrappers for the Media Foundation interfaces this backend uses.
+/// The Media Foundation interfaces this backend uses, called through the declarations in <c>MfInterfaces.cs</c>.
 /// </summary>
 /// <remarks>
-/// Slot numbers count every method of every base interface first, so
-/// <c>IMFAttributes</c> occupies slots 3 to 32 and the interfaces deriving from
-/// it start at slot 33.
+/// Each method takes the raw interface pointer and wraps it for the length of the call, so the callers keep their pointers and
+/// their own references. The wrapper is a unique one, released when the call ends.
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public static unsafe class Mf
+internal static unsafe class Mf
 {
-    // IMFAttributes : IUnknown, slots 3..32.
-    private const int AttributesGetUint32 = 7;
-    private const int AttributesGetUint64 = 8;
-    private const int AttributesGetGuid = 10;
-    private const int AttributesGetAllocatedString = 13;
-    private const int AttributesSetUint32 = 21;
-    private const int AttributesSetUint64 = 22;
-    private const int AttributesSetGuid = 24;
-    private const int AttributesSetUnknown = 27;
-    private const int AttributesGetCount = 30;
-
-    // IMFActivate : IMFAttributes.
-    private const int ActivateActivateObject = 33;
-    private const int ActivateShutdownObject = 34;
-
-    // IMFSourceReader : IUnknown.
-    private const int ReaderGetStreamSelection = 3;
-    private const int ReaderSetStreamSelection = 4;
-    private const int ReaderGetNativeMediaType = 5;
-    private const int ReaderGetCurrentMediaType = 6;
-    private const int ReaderSetCurrentMediaType = 7;
-    private const int ReaderSetCurrentPosition = 8;
-    private const int ReaderReadSample = 9;
-    private const int ReaderFlush = 10;
-
-    // IMFSinkWriter : IUnknown.
-    private const int WriterAddStream = 3;
-    private const int WriterSetInputMediaType = 4;
-    private const int WriterBeginWriting = 5;
-    private const int WriterWriteSample = 6;
-    private const int WriterFlush = 10;
-    private const int WriterFinalize = 11;
-
-    // IMFSample : IMFAttributes.
-    private const int SampleSetSampleTime = 36;
-    private const int SampleSetSampleDuration = 38;
-    private const int SampleGetSampleTime = 35;
-    private const int SampleGetBufferCount = 39;
-    private const int SampleConvertToContiguousBuffer = 41;
-    private const int SampleAddBuffer = 42;
-
-    // IMFMediaBuffer : IUnknown.
-    private const int BufferLock = 3;
-    private const int BufferUnlock = 4;
-    private const int BufferSetCurrentLength = 6;
-
-    // IMFMediaSource : IMFMediaEventGenerator : IUnknown, so its own methods
-    // start after the four event generator methods.
-    private const int SourceShutdown = 12;
+    private static ComRef<T> Wrap<T>(void* self)
+        where T : class => ComRef<T>.Borrow(self);
 
     // ------------------------------------------------------------- attributes
 
     /// <summary>IMFAttributes::SetGUID.</summary>
     public static int SetGuid(void* self, in Guid key, in Guid value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         fixed (Guid* pValue = &value)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, Guid*, int>)Com.Slot(self, AttributesSetGuid))(self, pKey, pValue);
+            return attributes.Value.SetGUID(pKey, pValue);
         }
     }
 
     /// <summary>IMFAttributes::GetGUID.</summary>
     public static int GetGuid(void* self, in Guid key, out Guid value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         fixed (Guid* pValue = &value)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, Guid*, int>)Com.Slot(self, AttributesGetGuid))(self, pKey, pValue);
+            return attributes.Value.GetGUID(pKey, pValue);
         }
     }
 
     /// <summary>IMFAttributes::SetUINT32.</summary>
     public static int SetUint32(void* self, in Guid key, uint value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, uint, int>)Com.Slot(self, AttributesSetUint32))(self, pKey, value);
+            return attributes.Value.SetUINT32(pKey, value);
         }
     }
 
     /// <summary>IMFAttributes::GetUINT32.</summary>
     public static int GetUint32(void* self, in Guid key, out uint value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         fixed (uint* pValue = &value)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, uint*, int>)Com.Slot(self, AttributesGetUint32))(self, pKey, pValue);
+            return attributes.Value.GetUINT32(pKey, pValue);
         }
     }
 
     /// <summary>IMFAttributes::SetUINT64.</summary>
     public static int SetUint64(void* self, in Guid key, ulong value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, ulong, int>)Com.Slot(self, AttributesSetUint64))(self, pKey, value);
+            return attributes.Value.SetUINT64(pKey, value);
         }
     }
 
     /// <summary>IMFAttributes::GetUINT64.</summary>
     public static int GetUint64(void* self, in Guid key, out ulong value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         fixed (ulong* pValue = &value)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, ulong*, int>)Com.Slot(self, AttributesGetUint64))(self, pKey, pValue);
+            return attributes.Value.GetUINT64(pKey, pValue);
         }
     }
 
     /// <summary>IMFAttributes::SetUnknown.</summary>
     public static int SetUnknown(void* self, in Guid key, void* value)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (Guid* pKey = &key)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, void*, int>)Com.Slot(self, AttributesSetUnknown))(self, pKey, value);
+            return attributes.Value.SetUnknown(pKey, value);
         }
     }
 
     /// <summary>IMFAttributes::GetCount.</summary>
     public static int GetCount(void* self, out uint count)
     {
+        using var attributes = Wrap<IMFAttributes>(self);
         fixed (uint* pCount = &count)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, AttributesGetCount))(self, pCount);
+            return attributes.Value.GetCount(pCount);
         }
     }
 
@@ -308,10 +277,10 @@ public static unsafe class Mf
         char* buffer;
         uint length;
         int hr;
+        using (var attributes = Wrap<IMFAttributes>(self))
         fixed (Guid* pKey = &key)
         {
-            hr = ((delegate* unmanaged[Stdcall]<void*, Guid*, char**, uint*, int>)
-                Com.Slot(self, AttributesGetAllocatedString))(self, pKey, &buffer, &length);
+            hr = attributes.Value.GetAllocatedString(pKey, &buffer, &length);
         }
 
         if (HResult.Failed(hr) || buffer is null)
@@ -334,81 +303,101 @@ public static unsafe class Mf
     /// <summary>IMFActivate::ActivateObject.</summary>
     public static int ActivateObject(void* self, in Guid iid, out void* result)
     {
+        using var activate = Wrap<IMFActivate>(self);
         fixed (Guid* pIid = &iid)
         fixed (void** pResult = &result)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, Guid*, void**, int>)
-                Com.Slot(self, ActivateActivateObject))(self, pIid, pResult);
+            return activate.Value.ActivateObject(pIid, pResult);
         }
     }
 
     /// <summary>IMFActivate::ShutdownObject.</summary>
-    public static int ShutdownObject(void* self) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, ActivateShutdownObject))(self);
+    public static int ShutdownObject(void* self)
+    {
+        using var activate = Wrap<IMFActivate>(self);
+        return activate.Value.ShutdownObject();
+    }
 
     /// <summary>IMFMediaSource::Shutdown.</summary>
-    public static int ShutdownSource(void* self) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, SourceShutdown))(self);
+    public static int ShutdownSource(void* self)
+    {
+        using var source = Wrap<IMFMediaSource>(self);
+        return source.Value.Shutdown();
+    }
 
     // ---------------------------------------------------------- source reader
 
     /// <summary>IMFSourceReader::SetStreamSelection.</summary>
-    public static int SetStreamSelection(void* self, uint streamIndex, bool selected) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, int, int>)Com.Slot(self, ReaderSetStreamSelection))(
-            self, streamIndex, selected ? 1 : 0);
+    public static int SetStreamSelection(void* self, uint streamIndex, bool selected)
+    {
+        using var reader = Wrap<IMFSourceReader>(self);
+        return reader.Value.SetStreamSelection(streamIndex, selected ? 1 : 0);
+    }
 
     /// <summary>IMFSourceReader::GetStreamSelection.</summary>
     public static int GetStreamSelection(void* self, uint streamIndex, out int selected)
     {
+        using var reader = Wrap<IMFSourceReader>(self);
         fixed (int* pSelected = &selected)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, int*, int>)Com.Slot(self, ReaderGetStreamSelection))(
-                self, streamIndex, pSelected);
+            return reader.Value.GetStreamSelection(streamIndex, pSelected);
         }
+    }
+
+    /// <summary>Selects a stream and sets the type the reader is to deliver it in.</summary>
+    public static int SelectAndSet(void* self, uint streamIndex, void* mediaType)
+    {
+        var hr = SetStreamSelection(self, streamIndex, selected: true);
+        return HResult.Failed(hr) ? hr : SetCurrentMediaType(self, streamIndex, mediaType);
     }
 
     /// <summary>IMFSourceReader::GetNativeMediaType.</summary>
     public static int GetNativeMediaType(void* self, uint streamIndex, uint typeIndex, out void* mediaType)
     {
+        using var reader = Wrap<IMFSourceReader>(self);
         fixed (void** pType = &mediaType)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, uint, void**, int>)
-                Com.Slot(self, ReaderGetNativeMediaType))(self, streamIndex, typeIndex, pType);
+            return reader.Value.GetNativeMediaType(streamIndex, typeIndex, pType);
         }
     }
 
     /// <summary>IMFSourceReader::GetCurrentMediaType.</summary>
     public static int GetCurrentMediaType(void* self, uint streamIndex, out void* mediaType)
     {
+        using var reader = Wrap<IMFSourceReader>(self);
         fixed (void** pType = &mediaType)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, void**, int>)
-                Com.Slot(self, ReaderGetCurrentMediaType))(self, streamIndex, pType);
+            return reader.Value.GetCurrentMediaType(streamIndex, pType);
         }
     }
 
     /// <summary>IMFSourceReader::SetCurrentMediaType.</summary>
-    public static int SetCurrentMediaType(void* self, uint streamIndex, void* mediaType) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, void*, void*, int>)Com.Slot(self, ReaderSetCurrentMediaType))(
-            self, streamIndex, null, mediaType);
+    public static int SetCurrentMediaType(void* self, uint streamIndex, void* mediaType)
+    {
+        using var reader = Wrap<IMFSourceReader>(self);
+        return reader.Value.SetCurrentMediaType(streamIndex, null, mediaType);
+    }
 
     /// <summary>IMFSourceReader::ReadSample, in synchronous mode.</summary>
     public static int ReadSample(
         void* self, uint streamIndex, out uint actualStreamIndex, out uint flags, out long timestamp, out void* sample)
     {
+        using var reader = Wrap<IMFSourceReader>(self);
         fixed (uint* pActual = &actualStreamIndex)
         fixed (uint* pFlags = &flags)
         fixed (long* pTimestamp = &timestamp)
         fixed (void** pSample = &sample)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint, uint, uint*, uint*, long*, void**, int>)
-                Com.Slot(self, ReaderReadSample))(self, streamIndex, 0, pActual, pFlags, pTimestamp, pSample);
+            return reader.Value.ReadSample(streamIndex, 0, pActual, pFlags, pTimestamp, pSample);
         }
     }
 
     /// <summary>IMFSourceReader::Flush.</summary>
-    public static int FlushReader(void* self, uint streamIndex) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, int>)Com.Slot(self, ReaderFlush))(self, streamIndex);
+    public static int FlushReader(void* self, uint streamIndex)
+    {
+        using var reader = Wrap<IMFSourceReader>(self);
+        return reader.Value.Flush(streamIndex);
+    }
 
     /// <summary>IMFSourceReader::SetCurrentPosition, using the default time format.</summary>
     public static int SetCurrentPosition(void* self, long hundredNanoseconds)
@@ -420,8 +409,36 @@ public static unsafe class Mf
         *(long*)(variant + 8) = hundredNanoseconds;
 
         var guidNull = Guid.Empty;
-        return ((delegate* unmanaged[Stdcall]<void*, Guid*, void*, int>)Com.Slot(self, ReaderSetCurrentPosition))(
-            self, &guidNull, variant);
+        using var reader = Wrap<IMFSourceReader>(self);
+        return reader.Value.SetCurrentPosition(&guidNull, variant);
+    }
+
+    /// <summary>IMFSourceReader::GetPresentationAttribute for an attribute that is a 64-bit integer, such as <c>MF_PD_DURATION</c>.</summary>
+    public static int GetPresentationUint64(void* self, uint streamIndex, in Guid key, out ulong value)
+    {
+        // A PROPVARIANT is 24 bytes on 64-bit Windows; VT_UI8 is 21 and its value sits at offset 8.
+        var variant = stackalloc byte[24];
+        new Span<byte>(variant, 24).Clear();
+        int hr;
+        using (var reader = Wrap<IMFSourceReader>(self))
+        fixed (Guid* pKey = &key)
+        {
+            hr = reader.Value.GetPresentationAttribute(streamIndex, pKey, variant);
+        }
+
+        value = 0;
+        if (HResult.Failed(hr))
+        {
+            return hr;
+        }
+
+        if (*(ushort*)variant != 21)
+        {
+            return unchecked((int)0x80004005); // E_FAIL
+        }
+
+        value = *(ulong*)(variant + 8);
+        return hr;
     }
 
     // ------------------------------------------------------------ sink writer
@@ -429,96 +446,161 @@ public static unsafe class Mf
     /// <summary>IMFSinkWriter::AddStream.</summary>
     public static int AddStream(void* self, void* targetMediaType, out uint streamIndex)
     {
+        using var writer = Wrap<IMFSinkWriter>(self);
         fixed (uint* pIndex = &streamIndex)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void*, uint*, int>)Com.Slot(self, WriterAddStream))(
-                self, targetMediaType, pIndex);
+            return writer.Value.AddStream(targetMediaType, pIndex);
         }
     }
 
     /// <summary>IMFSinkWriter::SetInputMediaType.</summary>
-    public static int SetInputMediaType(void* self, uint streamIndex, void* mediaType, void* parameters) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, void*, void*, int>)Com.Slot(self, WriterSetInputMediaType))(
-            self, streamIndex, mediaType, parameters);
+    public static int SetInputMediaType(void* self, uint streamIndex, void* mediaType, void* parameters)
+    {
+        using var writer = Wrap<IMFSinkWriter>(self);
+        return writer.Value.SetInputMediaType(streamIndex, mediaType, parameters);
+    }
 
     /// <summary>IMFSinkWriter::BeginWriting.</summary>
-    public static int BeginWriting(void* self) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, WriterBeginWriting))(self);
+    public static int BeginWriting(void* self)
+    {
+        using var writer = Wrap<IMFSinkWriter>(self);
+        return writer.Value.BeginWriting();
+    }
 
     /// <summary>IMFSinkWriter::WriteSample.</summary>
-    public static int WriteSample(void* self, uint streamIndex, void* sample) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, void*, int>)Com.Slot(self, WriterWriteSample))(
-            self, streamIndex, sample);
+    public static int WriteSample(void* self, uint streamIndex, void* sample)
+    {
+        using var writer = Wrap<IMFSinkWriter>(self);
+        return writer.Value.WriteSample(streamIndex, sample);
+    }
 
     /// <summary>IMFSinkWriter::Flush.</summary>
-    public static int FlushWriter(void* self, uint streamIndex) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, int>)Com.Slot(self, WriterFlush))(self, streamIndex);
+    public static int FlushWriter(void* self, uint streamIndex)
+    {
+        using var writer = Wrap<IMFSinkWriter>(self);
+        return writer.Value.Flush(streamIndex);
+    }
 
     /// <summary>IMFSinkWriter::Finalize.</summary>
-    public static int FinalizeWriter(void* self) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, WriterFinalize))(self);
+    public static int FinalizeWriter(void* self)
+    {
+        using var writer = Wrap<IMFSinkWriter>(self);
+        return writer.Value.FinalizeWriter();
+    }
 
     // ----------------------------------------------------------- sample/buffer
 
+    /// <summary>Whether the sample's first buffer is a Direct3D surface rather than ordinary memory.</summary>
+    public static bool IsTexture(void* sample)
+    {
+        void* buffer;
+        int hr;
+        using (var holder = Wrap<IMFSample>(sample))
+        {
+            hr = holder.Value.GetBufferByIndex(0, &buffer);
+        }
+
+        if (HResult.Failed(hr))
+        {
+            return false;
+        }
+
+        var texture = HResult.Succeeded(Com.QueryInterface(buffer, WinGuids.IMFDXGIBuffer, out var surface));
+        if (texture)
+        {
+            Com.Release(surface);
+        }
+
+        Com.Release(buffer);
+        return texture;
+    }
+
     /// <summary>IMFSample::SetSampleTime, in 100-nanosecond units.</summary>
-    public static int SetSampleTime(void* self, long time) =>
-        ((delegate* unmanaged[Stdcall]<void*, long, int>)Com.Slot(self, SampleSetSampleTime))(self, time);
+    public static int SetSampleTime(void* self, long time)
+    {
+        using var sample = Wrap<IMFSample>(self);
+        return sample.Value.SetSampleTime(time);
+    }
 
     /// <summary>IMFSample::GetSampleTime, in 100-nanosecond units.</summary>
     public static int GetSampleTime(void* self, out long time)
     {
+        using var sample = Wrap<IMFSample>(self);
         fixed (long* pTime = &time)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, long*, int>)Com.Slot(self, SampleGetSampleTime))(self, pTime);
+            return sample.Value.GetSampleTime(pTime);
+        }
+    }
+
+    /// <summary>IMFSample::GetSampleDuration, in 100-nanosecond units.</summary>
+    public static int GetSampleDuration(void* self, out long duration)
+    {
+        using var sample = Wrap<IMFSample>(self);
+        fixed (long* pDuration = &duration)
+        {
+            return sample.Value.GetSampleDuration(pDuration);
         }
     }
 
     /// <summary>IMFSample::SetSampleDuration, in 100-nanosecond units.</summary>
-    public static int SetSampleDuration(void* self, long duration) =>
-        ((delegate* unmanaged[Stdcall]<void*, long, int>)Com.Slot(self, SampleSetSampleDuration))(self, duration);
+    public static int SetSampleDuration(void* self, long duration)
+    {
+        using var sample = Wrap<IMFSample>(self);
+        return sample.Value.SetSampleDuration(duration);
+    }
 
     /// <summary>IMFSample::GetBufferCount.</summary>
     public static int GetBufferCount(void* self, out uint count)
     {
+        using var sample = Wrap<IMFSample>(self);
         fixed (uint* pCount = &count)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, uint*, int>)Com.Slot(self, SampleGetBufferCount))(self, pCount);
+            return sample.Value.GetBufferCount(pCount);
         }
     }
 
     /// <summary>IMFSample::ConvertToContiguousBuffer.</summary>
     public static int ConvertToContiguousBuffer(void* self, out void* buffer)
     {
+        using var sample = Wrap<IMFSample>(self);
         fixed (void** pBuffer = &buffer)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, void**, int>)
-                Com.Slot(self, SampleConvertToContiguousBuffer))(self, pBuffer);
+            return sample.Value.ConvertToContiguousBuffer(pBuffer);
         }
     }
 
     /// <summary>IMFSample::AddBuffer.</summary>
-    public static int AddBuffer(void* self, void* buffer) =>
-        ((delegate* unmanaged[Stdcall]<void*, void*, int>)Com.Slot(self, SampleAddBuffer))(self, buffer);
+    public static int AddBuffer(void* self, void* buffer)
+    {
+        using var sample = Wrap<IMFSample>(self);
+        return sample.Value.AddBuffer(buffer);
+    }
 
     /// <summary>IMFMediaBuffer::Lock.</summary>
     public static int LockBuffer(void* self, out byte* data, out uint maxLength, out uint currentLength)
     {
+        using var buffer = Wrap<IMFMediaBuffer>(self);
         fixed (byte** pData = &data)
         fixed (uint* pMax = &maxLength)
         fixed (uint* pCurrent = &currentLength)
         {
-            return ((delegate* unmanaged[Stdcall]<void*, byte**, uint*, uint*, int>)Com.Slot(self, BufferLock))(
-                self, pData, pMax, pCurrent);
+            return buffer.Value.Lock(pData, pMax, pCurrent);
         }
     }
 
     /// <summary>IMFMediaBuffer::Unlock.</summary>
-    public static int UnlockBuffer(void* self) =>
-        ((delegate* unmanaged[Stdcall]<void*, int>)Com.Slot(self, BufferUnlock))(self);
+    public static int UnlockBuffer(void* self)
+    {
+        using var buffer = Wrap<IMFMediaBuffer>(self);
+        return buffer.Value.Unlock();
+    }
 
     /// <summary>IMFMediaBuffer::SetCurrentLength.</summary>
-    public static int SetCurrentLength(void* self, uint length) =>
-        ((delegate* unmanaged[Stdcall]<void*, uint, int>)Com.Slot(self, BufferSetCurrentLength))(self, length);
+    public static int SetCurrentLength(void* self, uint length)
+    {
+        using var buffer = Wrap<IMFMediaBuffer>(self);
+        return buffer.Value.SetCurrentLength(length);
+    }
 
     /// <summary>Packs two 32-bit values the way MF_MT_FRAME_SIZE and MF_MT_FRAME_RATE expect.</summary>
     public static ulong Pack(uint high, uint low) => ((ulong)high << 32) | low;

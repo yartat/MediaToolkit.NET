@@ -16,11 +16,12 @@ namespace MediaToolkitNet.GStreamer;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The backend does not implement the capture and playback interfaces: what it
-/// offers is the pipeline itself, through <see cref="GStreamerPipeline"/>, which
-/// covers all of them and more in GStreamer's own terms. Of the shared roles it
-/// takes probing, through <c>GstDiscoverer</c>, and transcoding, which it runs
-/// as one pipeline built from the request.
+/// Of the shared roles the backend takes probing, through <c>GstDiscoverer</c>,
+/// transcoding, which it runs as one pipeline built from the request, recording
+/// (<see cref="GStreamerRecorder"/>) and playback (<see cref="GStreamerPlayer"/>).
+/// It creates no capture or renderer through this interface and enumerates no
+/// devices: <see cref="GStreamerScreenCapture"/> is used directly, and anything
+/// else is built in GStreamer's own terms with <see cref="GStreamerPipeline"/>.
 /// </para>
 /// <para>
 /// <see cref="IsAvailable"/> is false on every platform other than Linux and
@@ -37,7 +38,15 @@ public sealed class GStreamerBackend : MediaBackendBase
     public override string Name => GstConstants.BackendName;
 
     /// <inheritdoc />
-    public override BackendCapabilities Capabilities => BackendCapabilities.Probing | BackendCapabilities.Transcoding;
+    public override BackendCapabilities Capabilities =>
+        BackendCapabilities.Probing | BackendCapabilities.Transcoding | BackendCapabilities.Recording | BackendCapabilities.Playback;
+
+    /// <inheritdoc />
+    public override Abstractions.Playback.IMediaPlayer CreatePlayer()
+    {
+        EnsureAvailable();
+        return OperatingSystem.IsLinux() ? new GStreamerPlayer() : throw new PlatformNotSupportedException();
+    }
 
     /// <inheritdoc />
     public override bool IsAvailable => OperatingSystem.IsLinux() && Gst.IsAvailable;
@@ -63,6 +72,13 @@ public sealed class GStreamerBackend : MediaBackendBase
     {
         EnsureAvailable();
         return OperatingSystem.IsLinux() ? new GStreamerTranscoder() : throw new PlatformNotSupportedException();
+    }
+
+    /// <inheritdoc />
+    public override Abstractions.Recording.IMediaRecorder CreateRecorder(string outputPath)
+    {
+        EnsureAvailable();
+        return OperatingSystem.IsLinux() ? new GStreamerRecorder(outputPath) : throw new PlatformNotSupportedException();
     }
 
     /// <summary>

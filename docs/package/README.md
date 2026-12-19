@@ -4,9 +4,9 @@ Low-level wrappers over the native media stacks for .NET 10, plus one
 cross-platform API on top of them: device enumeration, camera and microphone
 capture, audio playback, decoding, recording, probing and transcoding.
 
-Interop goes through `[LibraryImport]` and unmanaged function pointers. COM on
-Windows is called directly through vtable slots, without `[ComImport]` or the
-built-in COM marshaller, so the assemblies stay AOT- and trim-safe.
+Interop goes through `[LibraryImport]`, unmanaged function pointers and, for COM
+on Windows, source-generated interfaces, without `[ComImport]` or the built-in
+COM marshaller, so the assemblies stay AOT- and trim-safe.
 
 ## Install
 
@@ -21,12 +21,12 @@ single backend instead when you do not want the rest:
 |---|---|
 | `MediaToolkitNet.All` | Facade: backend registry and per-platform selection |
 | `MediaToolkitNet.Abstractions` | Abstractions only; no native code, no dependencies |
-| `MediaToolkitNet.Interop` | Native loading, UTF-8 marshalling, COM vtable access |
+| `MediaToolkitNet.Interop` | Native loading, UTF-8 marshalling, COM pointers |
 | `MediaToolkitNet.FFmpeg` | FFmpeg 7.x, 8.x or 9.x: demux, decode, encode, mux, filter graphs, probing, transcoding, frame reader |
 | `MediaToolkitNet.Mpv` | libmpv client API: playback, filter chains, probing, and its encoding mode as a transcoder |
-| `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow (devices, graph, Sample Grabber) |
+| `MediaToolkitNet.Windows` | Media Foundation, WASAPI, DirectShow (devices, graph, Sample Grabber), screen and window capture, shell and picture files |
 | `MediaToolkitNet.Linux` | V4L2, ALSA, PulseAudio |
-| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, appsink, GstDiscoverer probing, transcoding |
+| `MediaToolkitNet.GStreamer` | GStreamer 1.x on Linux: pipelines, probing, transcoding, recording, playback, screen capture, mixer, compositor, RTSP server, WebRTC, timeline editing |
 | `MediaToolkitNet.MacOS` | AVFoundation, CoreAudio |
 
 ## Quick start
@@ -68,7 +68,8 @@ foreach (var device in MediaToolkitNetBackends.EnumerateDevices())
 A conversion is described once, as a `TranscodeRequest`: which streams of which
 inputs, copied or re-encoded, subtitles converted or burned in, a trim, tags and
 chapters. The first backend that can do all of it runs the job — FFmpeg, then
-GStreamer, then mpv — and one that cannot says why before anything is written.
+GStreamer, mpv and Media Foundation — and one that cannot says why before
+anything is written.
 
 ```csharp
 using MediaToolkitNet.Abstractions.Recording;
@@ -202,24 +203,76 @@ using var pipeline = GStreamerPipeline.Parse(
 var sink = pipeline.GetSink("sink");
 ```
 
+```csharp
+// The same by hand, and a clean end for a live pipeline.
+using var live = GStreamerPipeline.Create();
+var source = live.Add("videotestsrc");
+var output = live.Add("fakesink");
+source.Link(output);
+live.Play();
+live.EndOfStream();
+live.WaitForCompletion(TimeSpan.FromSeconds(5));
+```
+
+## New in FFmpeg 8.x and 9.x
+
+When the FFmpeg libraries are new enough, `MediaToolkitNet.FFmpeg` also exposes what they added after 7.1:
+frame side data and EXIF, MIME codec strings, synchronous decoding, changing an encoder while it runs, bitstream
+filter graphs, HDR gain maps, downmix matrices, native DSD decoding, reading a Windows handle, stream groups and typed builders for the new filters. Check
+`FFmpegFeatures` first; a missing feature throws `NotSupportedException`.
+
+```csharp
+using var demuxer = FFmpegDemuxer.Open("clip.mp4");
+if (FFmpegFeatures.MimeCodecStrings)
+{
+    Console.WriteLine(demuxer.MimeCodecString(0));   // e.g. avc1.64001f
+}
+
+foreach (var group in demuxer.StreamGroups)          // tiles of a picture, IAMF elements, ...
+{
+    Console.WriteLine($"{group.Type}: streams {string.Join(",", group.StreamIndices)}");
+}
+```
+
+## Windows, mpv and GStreamer
+
+Beyond the shared interfaces, each backend offers what its stack does:
+
+- **Windows:** monitor capture with changed areas and the pointer
+  (`DesktopCapture`), window and monitor capture (`GraphicsCapture`), the sound
+  of one process (`WasapiCapture.ForProcess`), exclusive and low-latency WASAPI
+  (`WasapiMode`), volume, sessions and device events (`AudioEndpointVolume`,
+  `AudioSession`, `AudioDeviceNotifications`), camera controls, a Media
+  Foundation player, prober and transcoder, fragmented MP4 recording, picture
+  files (`ImageFiles`), thumbnails and file properties (`ShellThumbnails`,
+  `ShellProperties`).
+- **mpv:** `MpvNode` properties and commands, tracks, chapters and metadata,
+  property observation, hooks, asynchronous commands, reading from a .NET
+  `Stream` and screenshots.
+- **GStreamer:** pipelines built by hand, bus and signals, `appsrc`
+  (`GStreamerSource`), `GStreamerRecorder`, `GStreamerPlayer`,
+  `GStreamerAudioMixer`, `GStreamerCompositor`, `GStreamerScreenCapture`,
+  `GStreamerRtspServer`, `GStreamerWebRtcPeer`, `GStreamerTimeline` and elements
+  written in .NET.
+
 ## What each backend provides
 
 | Capability | Windows | Linux | macOS | FFmpeg | mpv |
 |---|:---:|:---:|:---:|:---:|:---:|
 | Device enumeration | MF + WASAPI + DShow | ALSA + V4L2 | CoreAudio + AVF | avdevice | — |
-| Video capture | `IMFSourceReader` | V4L2 mmap | `AVCaptureSession` | — | — |
+| Video capture | `IMFSourceReader` | V4L2 mmap; X11 screen (GStreamer) | `AVCaptureSession` | — | — |
 | Audio capture | WASAPI (+ loopback) | ALSA / PulseAudio | AudioQueue | — | — |
 | Audio render | WASAPI | ALSA / PulseAudio | AudioQueue | — | — |
-| Playback | — | — | `AVPlayer` | decode to frames | full |
-| Recording to file | `IMFSinkWriter` | — | — | encode + mux | — |
+| Playback | Media Engine | GStreamer `playbin3` | `AVPlayer` | decode to frames | full |
+| Recording to file | `IMFSinkWriter` | GStreamer | — | encode + mux | — |
 | Filter graph | DirectShow + Sample Grabber | GStreamer pipeline | — | libavfilter | `vf` / `af` chains |
-| Probing a file | — | GstDiscoverer | — | libavformat | track list |
-| Transcoding | — | GStreamer pipeline | — | full | encoding mode |
+| Probing a file | Media Foundation | GstDiscoverer | — | libavformat | track list |
+| Transcoding | Media Foundation | GStreamer pipeline | — | full | encoding mode |
 | Reading frames from a file | — | — | — | `FFmpegMediaReader` | — |
 
 A dash means the backend does not take that role: FFmpeg owns no audio output,
-mpv never hands frames back, and on Linux and macOS writing files is the FFmpeg
-backend's job.
+mpv renders playback itself and hands back a frame only when asked for a
+screenshot, and on macOS writing files is the FFmpeg backend's job.
 
 ## Requirements
 
@@ -235,7 +288,8 @@ backend's job.
     with encoding support for transcoding;
   - `MediaToolkitNet.GStreamer` needs GStreamer 1.x and its plugins, and binds
     the Linux library names, so it reports itself unavailable elsewhere. Probing
-    needs gst-plugins-base (`libgstpbutils`).
+    needs gst-plugins-base (`libgstpbutils`). The RTSP server
+    needs `gst-rtsp-server`, and WebRTC needs gst-plugins-bad and the nice plugin.
 - Native libraries are looked for in any directory given to
   `NativeSearchPaths.Prepend`, then beside the application, in its `native` and
   `runtimes/<rid>/native` folders, and finally where the operating system looks
@@ -254,14 +308,16 @@ Exercised against real hardware:
 - on Windows 11: device enumeration, camera capture, WASAPI audio capture,
   recording to H.264, HEVC and AAC through Media Foundation, the DirectShow
   graph with the Sample Grabber, and FFmpeg and libmpv transcoding;
-- the FFmpeg backend against FFmpeg 7.1.5 on Debian 13 and Windows 11, and
-  against FFmpeg 9.0.1 on Windows 11, with every struct offset checked against
-  the library actually installed;
-- libavfilter, FFmpeg transcoding and the frame reader, and probing and
-  transcoding through GStreamer 1.26.2 and libmpv 2.5, on Debian 13.
+- the FFmpeg backend against FFmpeg 7.1.5, 9.0.1 and 9.1, on Windows 11 and on
+  Debian 13, with every struct offset checked against the library actually
+  installed;
+- probing and transcoding through GStreamer 1.26.2 and libmpv, and mpv playback,
+  on Debian 13 and (mpv) Windows 11;
+- GStreamer pipelines, recording, playback and screen capture on Debian 13 under
+  WSL.
 
-**Not run yet**: mpv playback, FFmpeg 8 and 9 transcoding, the macOS backend,
-and the V4L2, ALSA and PulseAudio paths on Linux. They compile and are guarded
+**Not run yet**: FFmpeg 8.x, the macOS backend, and the V4L2, ALSA and
+PulseAudio paths of `MediaToolkitNet.Linux`. They compile and are guarded
 at runtime — a layout that cannot be confirmed disables the feature rather than
 proceeding — but that is not the same as having been run. See the release notes
 for the full picture before depending on it.

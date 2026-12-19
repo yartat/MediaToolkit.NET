@@ -4,9 +4,16 @@
 #endregion
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
+using MediaToolkitNet.Abstractions.Recording;
 using MediaToolkitNet.FFmpeg;
+using MediaToolkitNet.GStreamer;
 using MediaToolkitNet.Interop;
+using MediaToolkitNet.Windows;
 
 // usage: CrashProbe <scenario> <media file>
 // Prints "RESULT key=value" lines; exits 0 when it got to the end.
@@ -35,8 +42,23 @@ switch (scenario)
     case "mpv-stop-vs-dispose":
         MpvStopVsDispose(media);
         break;
+    case "reconfigure-bitrate":
+        ReconfigureBitrate(media);
+        break;
+    case "mf-killed-recording":
+        KilledRecording(media);
+        break;
     case "wasapi-prefill":
         WasapiPrefill();
+        break;
+    case "wasapi-call":
+        WasapiCall(media);
+        break;
+    case "gstreamer-initialises-ges" when OperatingSystem.IsLinux():
+        GStreamerInitialisesEditingServices();
+        break;
+    case "gstreamer-timeline-while-plugins-load" when OperatingSystem.IsLinux():
+        GStreamerTimelineWhilePluginsLoad();
         break;
     default:
         Console.Error.WriteLine($"unknown scenario {scenario}");
@@ -45,6 +67,41 @@ switch (scenario)
 
 Console.WriteLine("RESULT finished=true");
 return 0;
+
+// Records ten seconds into a fragmented MP4 and dies without Stop, as a crashed application would.
+static unsafe void KilledRecording(string output)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    var video = new VideoFormat(320, 240, PixelFormat.Bgra32, new Rational(25, 1));
+    var audio = new AudioFormat(48000, 2, SampleFormat.S16);
+    var recorder = new MediaFoundationRecorder(output, fragmented: true);
+    var v = recorder.AddVideoStream(new VideoEncodingSettings(video, MediaCodec.H264, 1_000_000, 25));
+    var a = recorder.AddAudioStream(new AudioEncodingSettings(audio));
+    recorder.Start();
+
+    var picture = new byte[320 * 240 * 4];
+    var sound = new byte[1920 * 4];
+    fixed (byte* p = picture)
+    fixed (byte* s = sound)
+    {
+        for (var i = 0; i < 250; i++)
+        {
+            var at = TimeSpan.FromMilliseconds(40 * i);
+            recorder.WriteVideo(v, new VideoFrame(video, at, p, 320 * 4));
+            recorder.WriteAudio(a, new AudioFrame(audio, at, 1920, s));
+        }
+    }
+
+    // Time for the writer's own threads to put what they were given on disk.
+    Thread.Sleep(3000);
+    Console.WriteLine("RESULT written=250");
+    Console.Out.Flush();
+    Process.GetCurrentProcess().Kill();
+}
 
 static void FailedHandlerThrows(string media)
 {
@@ -97,6 +154,65 @@ static void SeekWhilePaused(string media)
     }
 
     Console.WriteLine($"RESULT failures={failures}");
+}
+
+// Plays a 2 kHz tone on a stream of the Communications category for the given seconds, which is what Windows takes for a call
+// and lowers the sound of other programs for. Prints "RESULT calling=true" once the stream runs.
+static void WasapiCall(string seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.WriteLine("RESULT skipped=true");
+        return;
+    }
+
+    // "<seconds>" or "<seconds>,<category>"; the category is Communications unless another is named.
+    var parts = seconds.Split(',');
+    var category = parts.Length > 1
+        ? Enum.Parse<MediaToolkitNet.Windows.AudioStreamCategory>(parts[1])
+        : MediaToolkitNet.Windows.AudioStreamCategory.Communications;
+    PlayCall(double.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture), category);
+}
+
+[System.Runtime.Versioning.SupportedOSPlatform("windows")]
+static void PlayCall(double seconds, MediaToolkitNet.Windows.AudioStreamCategory category)
+{
+    var format = MediaToolkitNet.Windows.WasapiDeviceEnumerator.GetMixFormat(null, MediaToolkitNet.Windows.Native.DataFlow.Render);
+    if (format.SampleFormat != SampleFormat.F32)
+    {
+        Console.WriteLine($"RESULT skipped=true (the mix format is {format.SampleFormat})");
+        return;
+    }
+
+    using var renderer = new MediaToolkitNet.Windows.WasapiRenderer(
+        new MediaToolkitNet.Abstractions.Capture.AudioCaptureSettings(null, format, TimeSpan.Zero),
+        options: new MediaToolkitNet.Windows.WasapiStreamOptions(category));
+
+    var tone = new float[format.SampleRate / 10 * format.Channels];
+    var next = 0;
+    renderer.Start();
+    Console.WriteLine("RESULT calling=true");
+    var clock = Stopwatch.StartNew();
+    while (clock.Elapsed.TotalSeconds < seconds)
+    {
+        for (var n = 0; n < tone.Length; n += format.Channels, next++)
+        {
+            var value = (float)(0.05 * Math.Sin(2 * Math.PI * 2000 * next / format.SampleRate));
+            for (var c = 0; c < format.Channels; c++)
+            {
+                tone[n + c] = value;
+            }
+        }
+
+        var bytes = MemoryMarshal.AsBytes(tone.AsSpan());
+        var offset = 0;
+        while (offset < bytes.Length)
+        {
+            offset += renderer.Write(bytes[offset..]);
+        }
+    }
+
+    renderer.Drain();
 }
 
 static void WasapiPrefill()
@@ -228,4 +344,102 @@ static void PlayerStalledNetwork(string media)
     var clock = Stopwatch.StartNew();
     player.Dispose();
     Console.WriteLine($"RESULT dispose_ms={clock.ElapsedMilliseconds}");
+}
+
+// b, maxrate, bufsize and sar are not runtime parameters of an AVCodecContext, and in some
+// FFmpeg builds asking to change them dereferences a null pointer instead of failing.
+static void ReconfigureBitrate(string path)
+{
+    var format = new MediaToolkitNet.Abstractions.Formats.VideoFormat(
+        320, 240, MediaToolkitNet.Abstractions.Formats.PixelFormat.Yuv420P, new MediaToolkitNet.Abstractions.Formats.Rational(25, 1));
+    using var recorder = new FFmpegRecorder(path);
+    int stream;
+    try
+    {
+        stream = recorder.AddVideoStream(new MediaToolkitNet.Abstractions.Recording.VideoEncodingSettings(
+            format, MediaToolkitNet.Abstractions.Recording.MediaCodec.H264, 200_000, 25) { EncoderName = "libx264" });
+    }
+    catch (MediaToolkitNet.Abstractions.MediaToolkitNetException)
+    {
+        Console.WriteLine("RESULT result=no-libx264");
+        return;
+    }
+
+    recorder.Start();
+    try
+    {
+        recorder.Reconfigure(stream, new Dictionary<string, string> { ["b"] = "3000000" });
+        Console.WriteLine("RESULT result=applied");
+    }
+    catch (MediaToolkitNet.Abstractions.MediaToolkitNetException)
+    {
+        Console.WriteLine("RESULT result=refused");
+    }
+}
+
+// Asks GObject, not the library, whether Editing Services registered its types.
+[SupportedOSPlatform("linux")]
+static unsafe void GStreamerInitialisesEditingServices()
+{
+    _ = GStreamerBackend.Instance.IsAvailable;
+    var gobject = NativeLibrary.Load("libgobject-2.0.so.0");
+    var fromName = (delegate* unmanaged[Cdecl]<byte*, nuint>)NativeLibrary.GetExport(gobject, "g_type_from_name");
+    fixed (byte* name = "GESTimeline"u8)
+    {
+        Console.WriteLine($"RESULT registered={fromName(name) != 0}");
+    }
+}
+
+static void LoadPlugin(string element)
+{
+    try
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            using var pipeline = GStreamerPipeline.Parse(element + " name=x");
+        }
+    }
+    catch (MediaToolkitNetException)
+    {
+        // A plugin this system does not have takes no part.
+    }
+}
+
+static void MakeTimeline()
+{
+    if (OperatingSystem.IsLinux())
+    {
+        using var timeline = new GStreamerTimeline();
+    }
+}
+
+// ges_init holds GLib's type lock while it loads plugins, and loading a plugin takes that lock: run both at once.
+[SupportedOSPlatform("linux")]
+static void GStreamerTimelineWhilePluginsLoad()
+{
+    _ = GStreamerBackend.Instance.IsAvailable;
+    string[] elements =
+    [
+        "playsink", "appsrc", "mp4mux", "webmmux", "matroskademux", "vp8enc", "opusenc", "rtph264pay", "splitmuxsink",
+        "compositor", "audiomixer", "encodebin2", "deinterlace", "videobox", "level", "equalizer-3bands", "x264enc",
+    ];
+    var threads = elements.Select(element => new Thread(() => LoadPlugin(element)))
+        .Prepend(new Thread(MakeTimeline))
+        .ToList();
+
+    foreach (var thread in threads)
+    {
+        thread.IsBackground = true;
+        thread.Start();
+    }
+
+    var clock = Stopwatch.StartNew();
+    var finished = threads.All(t => t.Join(TimeSpan.FromSeconds(Math.Max(0, 30 - clock.Elapsed.TotalSeconds))));
+    Console.WriteLine($"RESULT hung={!finished}");
+    if (!finished)
+    {
+        // Exiting normally would wait on the same native locks.
+        Console.Out.Flush();
+        Process.GetCurrentProcess().Kill();
+    }
 }

@@ -1,0 +1,66 @@
+MediaToolkit.NET 2.0.0 - new features in the FFmpeg, mpv, Windows and GStreamer backends.
+
+The shared interfaces are unchanged. Every feature is checked at run time (FFmpegFeatures for FFmpeg), so the package
+still runs on FFmpeg 7.1.
+
+UPGRADING FROM 1.0.0 (there is no 1.1.0 release):
+- FFmpegDecoder.Open and the WasapiCapture, WasapiRenderer and MediaFoundationRecorder constructors have new optional
+  parameters: recompile assemblies built against 1.0.0.
+- The raw COM helpers Mf, DsNative, Wasapi and WasapiDeviceEnumerator.OpenDevice are no longer public.
+- WindowsBackend now declares Probing, Transcoding and Playback, GStreamerBackend now declares Recording and Playback.
+- A file mpv cannot play now raises MpvPlayer.Failed.
+
+ADDED TO MediaToolkitNet.FFmpeg (FFmpeg 8.x, 9.0 and 9.1 API):
+frame side data and EXIF, MIME codec strings, synchronous decoding, encoder reconfiguration (9.1), bitstream
+filter graphs (9.1), HDR gain maps (9.1), downmix matrices (9.1), native DSD decoding (9.1), reading a Windows HANDLE with seek (9.1), stream groups, typed builders for ColorDetect,
+LatticePal, Whisper and GainMap filters.
+
+ADDED TO MediaToolkitNet.Mpv: the node API (MpvNode, GetPropertyNode, SetPropertyNode, CommandNode) and typed
+GetTracks, GetChapters and GetMetadata, ObserveProperty, GetCommands and HasCommand/HasOption, Failed for a file mpv could not play, AddHook (mpv hooks), CommandNodeAsync and CommandAsync (asynchronous commands), Open(Stream) and
+RegisterStreamProtocol (stream_cb), and TakeScreenshot (mpv's screenshot-raw).
+
+ADDED TO MediaToolkitNet.Windows: picture files read, scaled and written (ImageFiles), playback position and latency of WasapiRenderer, fragmented MP4 recording, playable after a crash (MediaFoundationRecorder fragmented: true), MediaFoundationCodecs (list of codecs) and video encoder choice by EncoderName in the transcoder and recorder, ShellThumbnails and ShellProperties (thumbnails, tags and other file properties), MediaFoundationTranscoder(direct3D: true) to transcode on the graphics card, WasapiMode (exclusive mode and IAudioClient3 low latency for capture and playback), DesktopCapture (DXGI Desktop Duplication, with changed areas and the mouse pointer), GraphicsCapture (window and monitor capture
+with Windows.Graphics.Capture), WasapiCapture.ForProcess (the sound of one process), AudioEndpointVolume, AudioSession and
+AudioDeviceNotifications, camera controls on MediaFoundationVideoCapture, and MediaFoundationProber and
+MediaFoundationTranscoder, and MediaFoundationPlayer (Media Engine; Windows plays the sound, frames come back as BGRA,
+after mpv and FFmpeg in Select(Playback)).
+
+ADDED TO MediaToolkitNet.GStreamer: pipelines built by hand (GStreamerPipeline.Create, Add, AddBin and Remove, GStreamerElement.Link and Unlink),
+encoded data from appsink (GStreamerSink.TryPullData), seeking a range at a rate (GStreamerPipeline.Seek), element introspection (GStreamerElements.Describe, GetPadValue, GetElement, typed message Details, AddDataProbe), frame stepping, shared clocks, latency, seeking and buffering queries, custom events and ForceKeyFrame, element ranks and plugin scanning, parsed QoS, progress and TOC messages, the debug log (GStreamerLog), mixer inputs and layers added and removed while running, property animation, input switching, a pre-record gate, a device monitor (GStreamerDeviceMonitor), stream collection messages, an RTSP server (GStreamerRtspServer, needs gst-rtsp-server; no authentication), WebRTC with WHIP and WHEP (GStreamerWebRtcPeer; not yet tried against a browser or media server), pushing memory without copying it (PushNoCopy, PushDmaBuf, DmaBufFd), in-place transform elements written in .NET (GStreamerTransform), editing files on a timeline with GStreamer Editing Services (GStreamerTimeline: layers, cross-fades, rendering at 1280x720 and 30 fps; needs libges-1.0), pad probes (AddProbe) and changes to a playing pipeline (SyncStateWithPipeline, ReleasePad), typed GStreamerCaps and GStreamerStructure, action signals (GStreamerElement.Emit), GStreamerPipeline.EndOfStream, a message bus with a mask (pipeline.Bus), handlers for any signal
+(GStreamerElement.Connect), appsrc (GStreamerSource: PushVideo, PushAudio, Push, EndOfStream), typed properties
+(SetValue, GetValue), GStreamerRecorder (an IMediaRecorder; EncoderName picks a hardware encoder, SegmentDuration cuts
+the recording into files, and the output can be an HLS playlist or an srt:// stream) GStreamerRecorder.AddOutput (one encoding to several files, HLS and SRT), GStreamerAudioMixer (audiomixer: inputs with their own volume and mute), GStreamerPipeline.ToDot (the graph as Graphviz text), GStreamerCompositor (layers with place, size, alpha and order, changeable while it runs; SetPadValue sets a pad's property),
+GStreamerScreenCapture (an IVideoCapture for X11: screen, region or window; an X server error is reported through Failed instead of ending
+the process) and GStreamerPlayer (an IMediaPlayer on playbin3 that hands frames back, or draws into a window
+and plays to the sound server through VideoSink, AudioSink and VideoWindowHandle).
+
+CHANGED: Select(Recording) and Select(Playback) put GStreamer after every other backend, so FFmpeg still records and mpv
+still plays by default on Linux.
+
+TESTED: Windows 11 with FFmpeg 9.1 (development build) and 9.0.1; Debian 13 with FFmpeg 7.1.5 and 9.1, mpv 0.42 and
+GStreamer 1.26.2 (WSL). Every new struct layout is confirmed at run time. GStreamer output was read back from outside:
+the pixels of a window from the X server, and the sound from the sound server's monitor; nvh264enc ran on an RTX 4070.
+FIXED in MediaToolkitNet.GStreamer: a trimming transcode that now and then failed with "Internal data stream error", and
+a prober that now and then lost the language and title of a subtitle track.
+FIXED in MediaToolkitNet.Windows: WasapiRenderer.Drain returned about 20 ms before the end was played in shared mode.
+
+CHANGED: MediaFoundationRecorder honours KeyFrameInterval, throws NotSupportedException for Options, Quality and an unwritable SampleFormat that it used to ignore, writes AAC for MediaCodec.Default sound, writes PCM, and refuses frames that differ from their stream's size or format.
+
+KNOWN LIMITS
+- MediaFoundationTranscoder(direct3D: true) is off by default: it crashed inside the Intel media driver on one machine.
+- WASAPI exclusive and low-latency modes were tried on one machine; exclusive output was checked by ear only.
+- GStreamer changes to a playing pipeline are low level; only adding and removing a tee branch was tried.
+- Reconfigure accepts only options FFmpeg marks as changeable at run time; FFmpeg 9.1 crashes on the others, so they
+  are refused first.
+- A bitstream filter graph takes graph filters only (lcevc_merge, source, sink).
+- DSD is decoder-level only; readers, recorder and transcoders stay PCM (DSD files decode to float there, as before).
+- Tile grid and layered video group parameters were not tested against a real file; IAMF groups were.
+- Not covered: FFmpeg 8.x, and macOS.
+- Windows: device notification events are registered but never fired in the tests; rotated monitors, hiding the capture
+  border, a window on another GPU and a protected window are not covered; the Media Foundation AAC encoder takes only 44.1
+  and 48 kHz, one or two channels and 96 to 192 kb/s.
+- GStreamer screen capture is X11 only and was tried on WSLg with the test's own windows; the X error handler is process-wide.
+- GStreamer: the recorder converts nothing for the caller and takes no subtitles; only NVENC is mapped among hardware
+  encoders (it refuses frames under 160x64). Streaming covers HLS and SRT over the loopback only; the recorder offers no RTMP,
+  RTSP or UDP output, and SRT in live mode can drop frames on a real network. Window output is X11 only and the sound test is tied to WSLg. Nothing
+  GStreamer has run on macOS or Windows.

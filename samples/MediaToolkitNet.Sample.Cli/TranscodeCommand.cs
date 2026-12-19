@@ -70,6 +70,11 @@ internal static class TranscodeCommand
                 $"{(double.IsNaN(p.Fraction) ? string.Empty : $"  {p.Fraction:P0}")}  {p.Speed:0.0}x   ")));
 
         Console.WriteLine();
+        if (OperatingSystem.IsWindows() && transcoder is MediaToolkitNet.Windows.MediaFoundationTranscoder media)
+        {
+            Console.WriteLine($"Video encoder: {media.VideoEncoder ?? "(Media Foundation does not say)"}");
+        }
+
         Console.WriteLine($"Wrote {result.Output}: {result.Duration:hh\\:mm\\:ss\\.fff} in {result.Elapsed.TotalSeconds:0.00} s");
         foreach (var warning in result.Warnings)
         {

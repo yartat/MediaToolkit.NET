@@ -10,7 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="FluentAssertions" Version="$(FluentAssertions)" />
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="$(MsTestSdk)" />
     <PackageReference Include="xunit" Version="$(xunit)" />
     <PackageReference Include="xunit.runner.visualstudio" Version="$(xunitRunner)">
       <PrivateAssets>all</PrivateAssets>
@@ -19,9 +19,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\MediaToolkitNet.All\MediaToolkitNet.All.csproj" />
     <ProjectReference Include="..\..\src\MediaToolkitNet.FFmpeg\MediaToolkitNet.FFmpeg.csproj" />
     <ProjectReference Include="..\..\src\MediaToolkitNet.GStreamer\MediaToolkitNet.GStreamer.csproj" />
     <ProjectReference Include="..\..\src\MediaToolkitNet.Mpv\MediaToolkitNet.Mpv.csproj" />
+    <ProjectReference Include="..\..\src\MediaToolkitNet.Windows\MediaToolkitNet.Windows.csproj" />
     <ProjectReference Include="..\MediaToolkitNet.CrashProbe\MediaToolkitNet.CrashProbe.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\..\samples\MediaToolkitNet.Sample.Cli\MediaToolkitNet.Sample.Cli.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>

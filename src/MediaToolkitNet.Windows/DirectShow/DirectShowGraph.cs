@@ -257,7 +257,7 @@ public sealed unsafe class DirectShowGraph : IDisposable
 
             try
             {
-                while (DsNative.EnumeratorNext(enumerator, out var filter) == HResult.Ok && filter is not null)
+                while (DsNative.NextFilter(enumerator, out var filter) == HResult.Ok && filter is not null)
                 {
                     result.Add(new DirectShowFilter(filter, this));
                 }

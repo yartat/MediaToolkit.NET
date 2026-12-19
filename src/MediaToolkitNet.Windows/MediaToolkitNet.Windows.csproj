@@ -10,4 +10,8 @@
     <ProjectReference Include="../MediaToolkitNet.Interop/MediaToolkitNet.Interop.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="MediaToolkitNet.IntegrationTests" />
+  </ItemGroup>
+
 </Project>

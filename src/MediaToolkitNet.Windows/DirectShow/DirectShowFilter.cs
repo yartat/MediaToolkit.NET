@@ -74,7 +74,7 @@ public sealed unsafe class DirectShowFilter : IDisposable
 
             try
             {
-                while (DsNative.EnumeratorNext(enumerator, out var pin) == HResult.Ok && pin is not null)
+                while (DsNative.NextPin(enumerator, out var pin) == HResult.Ok && pin is not null)
                 {
                     result.Add(new DirectShowPin(pin, _owner));
                 }

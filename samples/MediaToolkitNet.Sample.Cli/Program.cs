@@ -4,6 +4,8 @@
 #endregion
 
 using System.Diagnostics;
+using MediaToolkitNet.Windows;
+using MediaToolkitNet.Windows.Native;
 using MediaToolkitNet;
 using MediaToolkitNet.Abstractions;
 using MediaToolkitNet.Abstractions.Capture;
@@ -33,17 +35,37 @@ static int Usage()
           rec-video <seconds>          capture video from the default camera
           rec-file <seconds> <file>    record the camera to a file
           rec-audio-file <sec> <file>  record audio to a file
-          encoders                     list Media Foundation encoders (Windows only)
+                                       either takes --fragmented: an MP4 that plays even if the recording is cut off (Windows only)
+          encoders [codec]             list Media Foundation encoders and decoders, of one codec or all (Windows only)
           ds-filters                   probe every built-in DirectShow filter (Windows only)
           ds-graph <file>              build a DirectShow graph and print it (Windows only)
           ds-grab <file> [seconds]     grab frames out of a DirectShow graph (Windows only)
           av-filters [text]            list the libavfilter filters, optionally matching text
           av-filter <chain>            build a libavfilter graph and print it
           gst-elements [text]          list the GStreamer element factories (Linux only)
+          gst-dot <pipeline> <file.dot> [seconds]  run a pipeline for a while and write its graph (Linux only)
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
+          wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
+                                       seconds in each mode and plays a quiet tone in each (Windows only)
+          mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
+                                       processor time (Windows only)
+          mf-play <file|URL> [seconds] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
+          gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
+                               play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
+          gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
+          gst-compose <file> [seconds] compose a square moving over a background with GStreamer and record the picture (Linux only)
+          gst-screen [seconds] [--window <X11 id>] [--region x,y,w,h]
+                               capture the X screen, a region or a window with ximagesrc and count the frames (Linux only)
+          gst-rec <file> [seconds] [encoder] [--also <output>]...
+                               record a test picture and tone with GStreamer; an encoder such as nvh264enc names the element, and --also
+                               writes the same encoding to another file, an .m3u8 playlist or srt:// as well
         """);
     Console.Write(TranscodeCommand.Usage);
     Console.Write(ReadCommand.Usage);
+    Console.Write(DesktopCommand.Usage);
+    Console.Write(DesktopCommand.WindowUsage);
+    Console.Write(ShellCommand.Usage);
+    Console.Write(ProcessAudioCommand.Usage);
     return 1;
 }
 
@@ -64,17 +86,33 @@ static int Run(string[] args)
             "decode" => Decode(Argument(args, 1, "file path"), Seconds(args, 2, 5)),
             "rec-audio" => RecordAudio(Seconds(args, 1, 3)),
             "rec-video" => RecordVideo(Seconds(args, 1, 3)),
-            "encoders" => ListEncoders(),
+            "desktop" => DesktopCommand.Run(args),
+            "tags" => ShellCommand.Tags(args),
+            "thumbnail" => ShellCommand.Thumbnail(args),
+            "image" => ShellCommand.Image(args),
+            "window" => DesktopCommand.RunWindow(args),
+            "proc-audio" => ProcessAudioCommand.Run(args),
+            "encoders" => ListEncoders(args.Length > 1 ? Enum.Parse<MediaCodec>(args[1], ignoreCase: true) : MediaCodec.Default),
             "ds-filters" => ProbeDirectShowFilters(),
             "ds-graph" => ShowDirectShowGraph(Argument(args, 1, "file path")),
             "ds-grab" => GrabDirectShowFrames(Argument(args, 1, "file path"), Seconds(args, 2, 10)),
             "av-filters" => ListFFmpegFilters(args.Length > 1 ? args[1] : null),
             "av-filter" => ShowFFmpegFilterGraph(Argument(args, 1, "filter chain")),
             "gst-elements" => ListGStreamerElements(args.Length > 1 ? args[1] : null),
+            "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
-            "rec-audio-file" => RecordAudioToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path")),
+            "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
+            "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10)),
+            "gst-play" => PlayWithGStreamer(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
+            "gst-mix" => MixWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
+            "gst-compose" => ComposeWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
+            "gst-screen" => CaptureScreenWithGStreamer(Seconds(args, 1, 3), args),
+            "gst-rec" => RecordWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3), args),
+            "rec-audio-file" => RecordAudioToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path"), args.Contains("--fragmented")),
             "rec-file" => RecordToFile(Seconds(args, 1, 3), Argument(args, 2, "output file path"),
-                args.Length > 3 ? Enum.Parse<MediaCodec>(args[3], ignoreCase: true) : MediaCodec.H264),
+                args.Length > 3 && args[3] != "--fragmented" ? Enum.Parse<MediaCodec>(args[3], ignoreCase: true) : MediaCodec.H264,
+                args.Contains("--fragmented")),
             _ => Usage(),
         };
     }
@@ -94,6 +132,35 @@ static int Run(string[] args)
         return 4;
     }
 }
+
+static int ListEncoders(MediaCodec codec)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("encoders is Windows only.");
+        return 2;
+    }
+
+    // Names may hold what the console code page lacks, and --vencoder takes them to the character.
+    Console.OutputEncoding = System.Text.Encoding.UTF8;
+    foreach (var kind in Enum.GetValues<MediaToolkitNet.Windows.MediaFoundationCodecKind>())
+    {
+        var list = MediaToolkitNet.Windows.MediaFoundationCodecs.List(kind, codec);
+        Console.WriteLine($"{kind}: {list.Count}");
+        foreach (var found in list)
+        {
+            Console.WriteLine($"  {(found.IsHardware ? "hardware" : "software")}  {found.Name}");
+        }
+    }
+
+    return 0;
+}
+
+// Fragments are a choice of the Media Foundation recorder alone, so asking for them chooses it.
+static IMediaRecorder CreateFileRecorder(string outputPath, bool fragmented) =>
+    !fragmented ? MediaToolkitNetBackends.CreateRecorder(outputPath)
+    : OperatingSystem.IsWindows() ? new MediaToolkitNet.Windows.MediaFoundationRecorder(outputPath, fragmented: true)
+    : throw new ArgumentException("--fragmented is Windows only.");
 
 static string Argument(string[] args, int index, string what) =>
     index < args.Length ? args[index] : throw new ArgumentException($"Missing argument: {what}.");
@@ -353,10 +420,10 @@ static int RecordVideo(int seconds)
     return 0;
 }
 
-static int RecordToFile(int seconds, string outputPath, MediaCodec codec)
+static int RecordToFile(int seconds, string outputPath, MediaCodec codec, bool fragmented)
 {
     using var capture = MediaToolkitNetBackends.CreateVideoCapture(VideoCaptureSettings.Default);
-    using var recorder = MediaToolkitNetBackends.CreateRecorder(outputPath);
+    using var recorder = CreateFileRecorder(outputPath, fragmented);
 
     Console.WriteLine($"Capture: {capture.Backend}, format {capture.Format}");
     Console.WriteLine($"Recording: {recorder.Backend} -> {outputPath}");
@@ -393,53 +460,11 @@ static int RecordToFile(int seconds, string outputPath, MediaCodec codec)
     return 0;
 }
 
-static unsafe int ListEncoders()
-{
-    if (!OperatingSystem.IsWindows())
-    {
-        return 2;
-    }
-
-    MediaToolkitNet.Windows.Native.MfApi.Startup();
-
-    foreach (var (label, category) in new[]
-             {
-                 ("video", MediaToolkitNet.Windows.Native.MfApi.CategoryVideoEncoder),
-                 ("audio", MediaToolkitNet.Windows.Native.MfApi.CategoryAudioEncoder),
-             })
-    {
-        void** activates;
-        uint count;
-        var hr = MediaToolkitNet.Windows.Native.MfApi.MFTEnumEx(
-            category, MediaToolkitNet.Windows.Native.MfApi.EnumFlagAll, null, null, &activates, &count);
-
-        Console.WriteLine($"Encoders ({label}): hr=0x{hr:X8}, found {count}");
-        if (hr < 0)
-        {
-            continue;
-        }
-
-        for (var i = 0u; i < count; i++)
-        {
-            // Most registered MFTs carry a friendly name, but the attribute is
-            // optional, so fall back rather than printing a blank line.
-            var name = MediaToolkitNet.Windows.Native.Mf.GetString(
-                activates[i], MediaToolkitNet.Windows.Native.WinGuids.MftFriendlyName);
-            Console.WriteLine($"  {name ?? "(unnamed MFT)"}");
-            MediaToolkitNet.Interop.Com.Com.Release(activates[i]);
-        }
-
-        MediaToolkitNet.Interop.Com.Ole32.CoTaskMemFree(activates);
-    }
-
-    return 0;
-}
-
-static int RecordAudioToFile(int seconds, string outputPath)
+static int RecordAudioToFile(int seconds, string outputPath, bool fragmented)
 {
     var requested = AudioCaptureSettings.Default;
     using var capture = MediaToolkitNetBackends.CreateAudioCapture(requested);
-    using var recorder = MediaToolkitNetBackends.CreateRecorder(outputPath);
+    using var recorder = CreateFileRecorder(outputPath, fragmented);
 
     Console.WriteLine($"Capture: {capture.Backend}, format {capture.Format}");
     Console.WriteLine($"Recording: {recorder.Backend} -> {outputPath}");
@@ -767,6 +792,469 @@ static int ListGStreamerElements(string? contains)
     return 0;
 }
 
+static unsafe int MixWithGStreamer(string output, int seconds)
+{
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    var input = new AudioFormat(48000, 1, SampleFormat.F32);
+    var mixed = new AudioFormat(48000, 2, SampleFormat.S16);
+    var codec = output.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) ? MediaCodec.Flac : MediaCodec.Aac;
+    using var recorder = new MediaToolkitNet.GStreamer.GStreamerRecorder(output);
+    using var mixer = new MediaToolkitNet.GStreamer.GStreamerAudioMixer(mixed);
+    var audio = recorder.AddAudioStream(new AudioEncodingSettings(mixed, codec));
+    var low = mixer.AddInput(input);
+    var high = mixer.AddInput(input, volume: 0.3);
+    long samples = 0;
+    mixer.FrameMixed += (in AudioFrame frame) =>
+    {
+        // The guard is repeated here: the analyzer does not carry the one above into a lambda.
+        if (OperatingSystem.IsLinux())
+        {
+            recorder.WriteAudio(audio, in frame);
+        }
+
+        Interlocked.Add(ref samples, frame.SampleCount);
+    };
+    recorder.Start();
+    mixer.Start();
+
+    var block = new float[480];
+    fixed (float* p = block)
+    {
+        for (var i = 0; i < seconds * 100; i++)
+        {
+            foreach (var (index, hertz) in new[] { (low, 440), (high, 880) })
+            {
+                for (var n = 0; n < block.Length; n++)
+                {
+                    block[n] = (float)(0.4 * Math.Sin(2 * Math.PI * hertz * ((i * 480) + n) / 48000));
+                }
+
+                mixer.Push(index, new AudioFrame(input, TimeSpan.FromMilliseconds(i * 10), block.Length, (byte*)p));
+            }
+        }
+    }
+
+    mixer.EndOfStream();
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (DateTime.UtcNow < deadline && Interlocked.Read(ref samples) < (seconds * 48000) - 480)
+    {
+        Thread.Sleep(20);
+    }
+
+    recorder.Stop();
+    Console.WriteLine($"mixed {samples} samples into {output}");
+    return samples > 0 ? 0 : 1;
+}
+
+static unsafe int ComposeWithGStreamer(string output, int seconds)
+{
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    var picture = new VideoFormat(320, 240, PixelFormat.Bgra32, new Rational(25, 1));
+    var square = new VideoFormat(64, 64, PixelFormat.Bgra32, new Rational(25, 1));
+    using var recorder = new MediaToolkitNet.GStreamer.GStreamerRecorder(output);
+    using var compositor = new MediaToolkitNet.GStreamer.GStreamerCompositor(picture);
+    var video = recorder.AddVideoStream(new VideoEncodingSettings(picture, MediaCodec.H264, 0, 25));
+    var back = compositor.AddLayer(picture);
+    var front = compositor.AddLayer(square, alpha: 0.8);
+    long composed = 0;
+    compositor.FrameComposed += (in VideoFrame frame) =>
+    {
+        // The guard is repeated here: the analyzer does not carry the one above into a lambda.
+        if (OperatingSystem.IsLinux())
+        {
+            recorder.WriteVideo(video, in frame);
+        }
+
+        Interlocked.Increment(ref composed);
+    };
+    recorder.Start();
+    compositor.Start();
+
+    var background = new byte[picture.Width * picture.Height * 4];
+    var block = new byte[square.Width * square.Height * 4];
+    for (var i = 0; i < background.Length; i += 4)
+    {
+        background[i] = (byte)(i / 4 % picture.Width * 255 / picture.Width);
+        background[i + 1] = 90;
+        background[i + 2] = 160;
+        background[i + 3] = 255;
+    }
+
+    for (var i = 0; i < block.Length; i += 4)
+    {
+        block[i + 1] = 220;
+        block[i + 2] = 255;
+        block[i + 3] = 255;
+    }
+
+    fixed (byte* b = background)
+    fixed (byte* q = block)
+    {
+        for (var frame = 0; frame < seconds * 25; frame++)
+        {
+            var at = TimeSpan.FromSeconds(frame / 25d);
+            compositor.Push(back, new VideoFrame(picture, at, b, picture.Width * 4));
+            compositor.Push(front, new VideoFrame(square, at, q, square.Width * 4));
+            compositor.SetPosition(front, frame * 4 % (picture.Width - square.Width), 20 + (frame * 3 % (picture.Height - square.Height - 40)));
+        }
+    }
+
+    compositor.EndOfStream();
+    var deadline = DateTime.UtcNow.AddSeconds(5);
+    while (DateTime.UtcNow < deadline && Interlocked.Read(ref composed) < (seconds * 25) - 1)
+    {
+        Thread.Sleep(20);
+    }
+
+    recorder.Stop();
+    Console.WriteLine($"composed {composed} frames into {output}");
+    return composed > 0 ? 0 : 1;
+}
+
+static int CaptureScreenWithGStreamer(int seconds, string[] args)
+{
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+    using var capture = Option("--window") is { } id
+        ? MediaToolkitNet.GStreamer.GStreamerScreenCapture.ForWindow(nuint.Parse(id.Replace("0x", string.Empty), System.Globalization.NumberStyles.HexNumber))
+        : Option("--region")?.Split(',').Select(int.Parse).ToArray() is [var x, var y, var w, var h]
+            ? MediaToolkitNet.GStreamer.GStreamerScreenCapture.ForRegion(x, y, w, h)
+            : MediaToolkitNet.GStreamer.GStreamerScreenCapture.ForScreen();
+    Console.WriteLine($"capturing {capture.Format.Width}x{capture.Format.Height} {capture.Format.PixelFormat} at {capture.Format.FrameRate.Value:0} fps");
+    long frames = 0;
+    capture.FrameCaptured += (in VideoFrame _) => frames++;
+    capture.Failed += (_, e) => Console.Error.WriteLine($"failed: {e.Message}");
+    capture.Start();
+    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+    capture.Stop();
+    Console.WriteLine($"{frames} frames in {seconds} s");
+    return frames > 0 ? 0 : 1;
+}
+
+static int WasapiModes(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("WASAPI is Windows only.");
+        return 2;
+    }
+
+    foreach (var flow in new[] { DataFlow.Render, DataFlow.Capture })
+    {
+        var mix = WasapiDeviceEnumerator.GetMixFormat(null, flow);
+        var periods = WasapiDeviceEnumerator.GetEnginePeriods(null, flow);
+        Console.WriteLine($"default {flow.ToString().ToLowerInvariant()} endpoint");
+        Console.WriteLine($"  mix format: {mix.SampleRate} Hz, {mix.Channels} ch, {mix.SampleFormat}");
+        Console.WriteLine($"  shared periods (frames): default {periods.Default}, minimum {periods.Minimum}, maximum {periods.Maximum}, step {periods.Fundamental}");
+
+        var exclusive = (from rate in new[] { 44100, 48000, 96000, 192000 }
+                         from sample in new[] { SampleFormat.S16, SampleFormat.S32, SampleFormat.F32 }
+                         from channels in new[] { 1, 2 }
+                         let format = new AudioFormat(rate, channels, sample)
+                         where OperatingSystem.IsWindows() && WasapiDeviceEnumerator.SupportsExclusive(null, flow, format)
+                         select format).ToList();
+        Console.WriteLine($"  exclusive: {(exclusive.Count == 0 ? "none" : string.Join("; ", exclusive.Select(f => $"{f.SampleRate}/{f.Channels}/{f.SampleFormat}")))}");
+
+        foreach (var mode in new[] { WasapiMode.Shared, WasapiMode.LowLatencyShared, WasapiMode.Exclusive })
+        {
+            if (mode == WasapiMode.Exclusive && exclusive.Count == 0)
+            {
+                continue;
+            }
+
+            // For exclusive mode the rate and channels of the mix format where the device has them, so that the tones compare.
+            var format = mode == WasapiMode.Exclusive
+                ? exclusive.OrderBy(f => f.SampleRate == mix.SampleRate && f.Channels == mix.Channels ? 0 : 1).First()
+                : mix;
+            var settings = new AudioCaptureSettings(null, format, TimeSpan.Zero);
+            try
+            {
+                if (flow == DataFlow.Render)
+                {
+                    using var renderer = new WasapiRenderer(settings, mode);
+                    // A quiet 440 Hz tone: what an exclusive stream plays cannot be captured back, only heard.
+                    var width = renderer.Format.SampleFormat.BytesPerSample();
+                    var channels = renderer.Format.Channels;
+                    var tone = new byte[renderer.Format.SampleRate * seconds * channels * width];
+                    for (var at = 0; at < tone.Length; at += width)
+                    {
+                        var value = 0.05 * Math.Sin(2 * Math.PI * 440 * (at / width / channels) / renderer.Format.SampleRate);
+                        var bytes = renderer.Format.SampleFormat switch
+                        {
+                            SampleFormat.F32 => BitConverter.GetBytes((float)value),
+                            SampleFormat.S32 => BitConverter.GetBytes((int)(value * int.MaxValue)),
+                            _ => BitConverter.GetBytes((short)(value * short.MaxValue)),
+                        };
+                        bytes.CopyTo(tone, at);
+                    }
+
+                    Thread.Sleep(1000);   // so that the tones of the modes are heard apart
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    renderer.Start();
+                    for (var offset = 0; offset < tone.Length;)
+                    {
+                        offset += renderer.Write(tone.AsSpan(offset));
+                    }
+
+                    var latency = renderer.Latency;
+                    renderer.Drain();
+                    var position = renderer.Position;
+                    renderer.Stop();
+                    Console.WriteLine($"  {mode}: {renderer.Format.SampleRate} Hz, {renderer.Format.Channels} ch, {renderer.Format.SampleFormat}, period {renderer.PeriodFrames}, buffer {renderer.BufferFrames}; {seconds} s of tone played in {clock.Elapsed.TotalSeconds:0.00} s; latency after the last write {latency.TotalMilliseconds:0} ms, position after drain {position.TotalSeconds:0.000} s");
+                }
+                else
+                {
+                    using var capture = new WasapiCapture(settings, mode: mode);
+                    long samples = 0;
+                    var packets = 0;
+                    capture.FrameCaptured += (in AudioFrame frame) =>
+                    {
+                        samples += frame.SampleCount;
+                        packets++;
+                    };
+                    capture.Start();
+                    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+                    capture.Stop();
+                    Console.WriteLine($"  {mode}: period {capture.PeriodFrames}; {samples} frames in {packets} packets over {seconds} s");
+                }
+            }
+            catch (MediaToolkitNetException ex)
+            {
+                Console.WriteLine($"  {mode}: {ex.Message}");
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int BenchmarkMediaFoundation(string input, int? width)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("Media Foundation is Windows only.");
+        return 2;
+    }
+
+    var output = Path.Combine(Path.GetTempPath(), $"mtn-bench-{Environment.ProcessId}.mp4");
+    var request = new MediaToolkitNet.Abstractions.Transcoding.TranscodeRequest(output)
+    {
+        Inputs = [input],
+        Streams =
+        [
+            MediaToolkitNet.Abstractions.Transcoding.OutputStream.Video(
+                MediaToolkitNet.Abstractions.Transcoding.StreamSource.First(MediaToolkitNet.Abstractions.Transcoding.MediaStreamKind.Video),
+                new MediaToolkitNet.Abstractions.Transcoding.VideoOutputSettings { Width = width }),
+        ],
+    };
+
+    try
+    {
+        // Twice each, so that what the first run loads does not count against the path that happens to go first.
+        foreach (var direct3D in new[] { false, true, false, true })
+        {
+            var transcoder = new MediaFoundationTranscoder(direct3D: direct3D);
+            using var process = System.Diagnostics.Process.GetCurrentProcess();
+            var before = process.TotalProcessorTime;
+            var result = transcoder.RunAsync(request).GetAwaiter().GetResult();
+            process.Refresh();
+            var processor = process.TotalProcessorTime - before;
+            Console.WriteLine(
+                $"{(direct3D ? "graphics card" : "memory       ")}: {result.Elapsed.TotalSeconds:0.00} s for {result.Duration.TotalSeconds:0.0} s of video, " +
+                $"{processor.TotalSeconds:0.00} s of processor time, {transcoder.Direct3DFrames} frames as textures");
+            foreach (var warning in result.Warnings)
+            {
+                Console.WriteLine($"  {warning.Message}");
+            }
+        }
+    }
+    finally
+    {
+        File.Delete(output);
+    }
+
+    return 0;
+}
+
+static int PlayWithMediaFoundation(string source, int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("The Media Foundation player is Windows only.");
+        return 2;
+    }
+
+    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer();
+    long frames = 0;
+    var last = TimeSpan.Zero;
+    var ended = new ManualResetEventSlim();
+    player.VideoFrameDecoded += (in VideoFrame frame) =>
+    {
+        frames++;
+        last = frame.Timestamp;
+    };
+    player.StateChanged += (_, e) =>
+    {
+        Console.WriteLine($"state: {e.Previous} -> {e.Current}");
+        if (e.Current is PlaybackState.Ended or PlaybackState.Faulted)
+        {
+            ended.Set();
+        }
+    };
+    player.Failed += (_, e) => Console.Error.WriteLine($"failed: {e.Message}");
+
+    player.Open(source);
+    Console.WriteLine($"duration {player.Duration.TotalSeconds:0.00} s, seekable {player.CanSeek}");
+    player.Play();
+    ended.Wait(TimeSpan.FromSeconds(seconds));
+    Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), position {player.Position.TotalSeconds:0.00} s");
+    return player.Position > TimeSpan.Zero ? 0 : 1;
+}
+
+static int PlayWithGStreamer(string source, int seconds, string[] args)
+{
+    string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    using var player = new MediaToolkitNet.GStreamer.GStreamerPlayer
+    {
+        VideoSink = Option("--video-sink"),
+        AudioSink = Option("--audio-sink"),
+        VideoWindowHandle = Option("--window") is { } id ? nuint.Parse(id.Replace("0x", string.Empty), System.Globalization.NumberStyles.HexNumber) : 0,
+    };
+    long frames = 0;
+    long samples = 0;
+    var last = TimeSpan.Zero;
+    var ended = new ManualResetEventSlim();
+    player.VideoFrameDecoded += (in VideoFrame frame) =>
+    {
+        frames++;
+        last = frame.Timestamp;
+    };
+    player.AudioFrameDecoded += (in AudioFrame frame) => samples += frame.SampleCount;
+    player.StateChanged += (_, e) =>
+    {
+        Console.WriteLine($"state: {e.Previous} -> {e.Current}");
+        if (e.Current is PlaybackState.Ended or PlaybackState.Faulted)
+        {
+            ended.Set();
+        }
+    };
+    player.Failed += (_, e) => Console.Error.WriteLine($"failed: {e.Message}");
+
+    player.Open(source);
+    Console.WriteLine($"duration {player.Duration.TotalSeconds:0.00} s, seekable {player.CanSeek}");
+    player.Play();
+    ended.Wait(TimeSpan.FromSeconds(seconds));
+    Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), {samples} audio samples, position {player.Position.TotalSeconds:0.00} s");
+    return frames + samples > 0 || player.VideoSink is not null || player.AudioSink is not null ? 0 : 1;
+}
+
+static unsafe int RecordWithGStreamer(string output, int seconds, string[] args)
+{
+    var encoder = args.Length > 3 && !args[3].StartsWith("--", StringComparison.Ordinal) ? args[3] : null;
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    var video = new VideoFormat(320, 240, PixelFormat.Bgra32, new Rational(25, 1));
+    var audio = new AudioFormat(48000, 2, SampleFormat.S16);
+    using var recorder = new MediaToolkitNet.GStreamer.GStreamerRecorder(output);
+    for (var i = 0; i < args.Length - 1; i++)
+    {
+        if (args[i] == "--also")
+        {
+            recorder.AddOutput(args[i + 1]);
+        }
+    }
+
+    var v = recorder.AddVideoStream(new VideoEncodingSettings(video, MediaCodec.H264, 1_000_000, 25) { EncoderName = encoder });
+    var a = recorder.AddAudioStream(new AudioEncodingSettings(audio, MediaCodec.Aac));
+    foreach (var warning in recorder.Warnings)
+    {
+        Console.WriteLine($"warning: {warning}");
+    }
+
+    Console.WriteLine($"encoders: {string.Join(", ", recorder.Encoders)}");
+    recorder.Start();
+
+    var picture = new byte[video.Width * video.Height * 4];
+    var tone = new short[960 * 2];
+    for (var frame = 0; frame < seconds * 25; frame++)
+    {
+        // A bar that crosses the picture, so a stalled or scrambled recording is visible.
+        Array.Clear(picture);
+        var bar = frame * 8 % video.Width;
+        for (var y = 0; y < video.Height; y++)
+        {
+            for (var x = bar; x < Math.Min(bar + 16, video.Width); x++)
+            {
+                var at = ((y * video.Width) + x) * 4;
+                picture[at] = 40;
+                picture[at + 1] = 200;
+                picture[at + 2] = 255;
+                picture[at + 3] = 255;
+            }
+        }
+
+        for (var s = 0; s < 960; s++)
+        {
+            var sample = (short)(Math.Sin(2 * Math.PI * 440 * (((long)frame * 960) + s) / audio.SampleRate) * 8000);
+            tone[s * 2] = sample;
+            tone[(s * 2) + 1] = sample;
+        }
+
+        fixed (byte* p = picture)
+        fixed (short* t = tone)
+        {
+            recorder.WriteVideo(v, new VideoFrame(video, TimeSpan.FromSeconds(frame / 25d), p, video.Width * 4));
+            recorder.WriteAudio(a, new AudioFrame(audio, TimeSpan.FromSeconds(frame / 25d), 960, (byte*)t));
+        }
+    }
+
+    recorder.Stop();
+    Console.WriteLine($"wrote {string.Join(", ", recorder.Outputs)}, {recorder.Elapsed.TotalSeconds:0.0} s");
+    return 0;
+}
+
+static int DumpGStreamerGraph(string description, string output, int seconds)
+{
+    if (!OperatingSystem.IsLinux())
+    {
+        Console.Error.WriteLine("The GStreamer backend binds the Linux library names; run this on Linux.");
+        return 2;
+    }
+
+    using var pipeline = MediaToolkitNet.GStreamer.GStreamerPipeline.Parse(description);
+    pipeline.Play();
+    pipeline.WaitForCompletion(TimeSpan.FromSeconds(seconds));
+    File.WriteAllText(output, pipeline.ToDot());
+    Console.WriteLine($"wrote {output}; render it with: dot -Tpng {output} -o graph.png");
+    return 0;
+}
+
 static int RunGStreamerPipeline(string pipeline, int seconds)
 {
     if (!OperatingSystem.IsLinux())
@@ -780,6 +1268,9 @@ static int RunGStreamerPipeline(string pipeline, int seconds)
     MediaToolkitNet.GStreamer.Native.GstLayout.Require();
 
     using var graph = MediaToolkitNet.GStreamer.GStreamerPipeline.Parse(pipeline);
+
+    // Errors, warnings, tags, buffering and the pipeline's own state changes, as the bus delivers them.
+    graph.Bus.MessageReceived += (_, message) => Console.WriteLine($"  bus: {message}");
     graph.Pause();
     Console.WriteLine($"Prerolled, duration {graph.Duration}.");
 

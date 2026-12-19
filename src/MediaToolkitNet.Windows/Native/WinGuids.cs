@@ -18,6 +18,12 @@ public static class WinGuids
 {
     // ------------------------------------------------------------- interfaces
 
+    /// <summary>MF_TRANSCODE_CONTAINERTYPE.</summary>
+    public static readonly Guid TranscodeContainerType = new("150ff23f-4abc-478b-ac4f-e1916fba1cca");
+
+    /// <summary>MFTranscodeContainerType_FMPEG4.</summary>
+    public static readonly Guid ContainerFragmentedMp4 = new("9ba876f1-419f-4b77-a1e0-35959d9d4004");
+
     /// <summary>IID_IMFAttributes.</summary>
     public static readonly Guid IMFAttributes = new("2cd2d921-c447-44a7-a13c-4adabfc247e3");
 
@@ -38,6 +44,12 @@ public static class WinGuids
 
     /// <summary>CLSID_MMDeviceEnumerator.</summary>
     public static readonly Guid MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
+
+    /// <summary>MF_SOURCE_READER_D3D_MANAGER; MF_SINK_WRITER_D3D_MANAGER is the same GUID.</summary>
+    public static readonly Guid ReadWriteD3DManager = new("ec822da2-e1e9-4b29-a0d8-563c719f5269");
+
+    /// <summary>IID_IMFDXGIBuffer.</summary>
+    public static readonly Guid IMFDXGIBuffer = new("e7174cfa-1c9e-48b1-8866-626226bfc258");
 
     /// <summary>IID_IAudioClient.</summary>
     public static readonly Guid IAudioClient = new("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
@@ -99,6 +111,15 @@ public static class WinGuids
 
     /// <summary>MF_SINK_WRITER_DISABLE_THROTTLING.</summary>
     public static readonly Guid DisableThrottling = new("08b845d8-2b74-4afe-9d53-be16d2d5ae4f");
+
+    /// <summary>MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING: lets the reader scale and change the frame rate.</summary>
+    public static readonly Guid EnableAdvancedVideoProcessing = new("0f81da2c-b537-4672-a8b2-a681b17307a3");
+
+    /// <summary>MF_PD_DURATION, the presentation's length in 100 ns units.</summary>
+    public static readonly Guid PresentationDuration = new("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
+
+    /// <summary>CODECAPI_AVEncMPVGOPSize, the distance between key frames, passed to an encoder as a setting.</summary>
+    public static readonly Guid EncoderGopSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
 
     // ------------------------------------------------- Media type attributes
 

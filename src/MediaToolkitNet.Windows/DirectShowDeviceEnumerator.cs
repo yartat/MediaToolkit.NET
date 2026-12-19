@@ -27,21 +27,6 @@ public sealed unsafe partial class DirectShowDeviceEnumerator : IMediaDeviceEnum
     /// <summary>Backend name reported on the devices this enumerator returns.</summary>
     public const string BackendName = "directshow";
 
-    // IEnumMoniker : IUnknown.
-    private const int EnumMonikerNext = 3;
-
-    // IMoniker : IPersistStream : IPersist : IUnknown, so BindToStorage is the
-    // ninth slot: three from IUnknown, one from IPersist, four from
-    // IPersistStream, then BindToObject.
-    private const int MonikerBindToStorage = 9;
-    private const int MonikerGetDisplayName = 20;
-
-    // IPropertyBag : IUnknown.
-    private const int PropertyBagRead = 3;
-
-    // ICreateDevEnum : IUnknown.
-    private const int CreateDevEnumCreateClassEnumerator = 3;
-
     /// <inheritdoc />
     public IReadOnlyList<MediaDevice> Enumerate(MediaDeviceKind kind = MediaDeviceKind.All)
     {
@@ -72,9 +57,8 @@ public sealed unsafe partial class DirectShowDeviceEnumerator : IMediaDeviceEnum
         int hr;
         {
             var localCategory = category;
-            hr = ((delegate* unmanaged[Stdcall]<void*, Guid*, void**, uint, int>)
-                Com.Slot(devEnum.Pointer, CreateDevEnumCreateClassEnumerator))(
-                devEnum.Pointer, &localCategory, &enumMoniker, 0);
+            using var createEnum = ComRef<ICreateDevEnum>.Borrow(devEnum.Pointer);
+            hr = createEnum.Value.CreateClassEnumerator(&localCategory, &enumMoniker, 0);
         }
 
         // S_FALSE means the category exists but holds no devices.
@@ -83,104 +67,96 @@ public sealed unsafe partial class DirectShowDeviceEnumerator : IMediaDeviceEnum
             return;
         }
 
-        try
+        using var monikers = ComRef<IEnumMoniker>.Adopt(enumMoniker);
+        while (true)
         {
-            while (true)
+            void* moniker;
+            uint fetched;
+            var next = monikers.Value.Next(1, &moniker, &fetched);
+
+            if (next != HResult.Ok || fetched == 0)
             {
-                void* moniker;
-                uint fetched;
-                var next = ((delegate* unmanaged[Stdcall]<void*, uint, void**, uint*, int>)
-                    Com.Slot(enumMoniker, EnumMonikerNext))(enumMoniker, 1, &moniker, &fetched);
-
-                if (next != HResult.Ok || fetched == 0)
-                {
-                    break;
-                }
-
-                try
-                {
-                    var name = ReadStringProperty(moniker, "FriendlyName");
-                    var path = ReadStringProperty(moniker, "DevicePath") ?? ReadDisplayName(moniker);
-                    if (name is null)
-                    {
-                        continue;
-                    }
-
-                    result.Add(new MediaDevice(path ?? name, name, kind, BackendName));
-                }
-                finally
-                {
-                    Com.Release(moniker);
-                }
+                break;
             }
-        }
-        finally
-        {
-            Com.Release(enumMoniker);
+
+            try
+            {
+                var name = ReadStringProperty(moniker, "FriendlyName");
+                var path = ReadStringProperty(moniker, "DevicePath") ?? ReadDisplayName(moniker);
+                if (name is null)
+                {
+                    continue;
+                }
+
+                result.Add(new MediaDevice(path ?? name, name, kind, BackendName));
+            }
+            finally
+            {
+                Com.Release(moniker);
+            }
         }
     }
 
     private static string? ReadStringProperty(void* moniker, string property)
     {
-        void* bag;
+        void* bagPointer;
         var iid = WinGuids.IPropertyBag;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void*, Guid*, void**, int>)
-            Com.Slot(moniker, MonikerBindToStorage))(moniker, null, null, &iid, &bag);
+        int hr;
+        using (var asMoniker = ComRef<IMoniker>.Borrow(moniker))
+        {
+            hr = asMoniker.Value.BindToStorage(null, null, &iid, &bagPointer);
+        }
 
         if (HResult.Failed(hr))
         {
             return null;
         }
 
+        using var bag = ComRef<IPropertyBag>.Adopt(bagPointer);
+        // VARIANT is 24 bytes on 64-bit; VT_BSTR keeps its pointer at offset 8.
+        var variant = stackalloc byte[24];
+        new Span<byte>(variant, 24).Clear();
+
+        fixed (char* name = property)
+        {
+            hr = bag.Value.Read(name, variant, null);
+        }
+
+        if (HResult.Failed(hr))
+        {
+            return null;
+        }
+
+        const ushort vtBstr = 8;
+        if (*(ushort*)variant != vtBstr)
+        {
+            // Whatever the property held, and whatever it owns, goes back.
+            VariantClear(variant);
+            return null;
+        }
+
+        var text = *(char**)(variant + 8);
         try
         {
-            // VARIANT is 24 bytes on 64-bit; VT_BSTR keeps its pointer at offset 8.
-            var variant = stackalloc byte[24];
-            new Span<byte>(variant, 24).Clear();
-
-            fixed (char* name = property)
-            {
-                hr = ((delegate* unmanaged[Stdcall]<void*, char*, void*, void*, int>)
-                    Com.Slot(bag, PropertyBagRead))(bag, name, variant, null);
-            }
-
-            if (HResult.Failed(hr))
-            {
-                return null;
-            }
-
-            const ushort vtBstr = 8;
-            if (*(ushort*)variant != vtBstr)
-            {
-                // Whatever the property held, and whatever it owns, goes back.
-                VariantClear(variant);
-                return null;
-            }
-
-            var text = *(char**)(variant + 8);
-            try
-            {
-                return text is null ? null : new string(text);
-            }
-            finally
-            {
-                if (text is not null)
-                {
-                    SysFreeString(text);
-                }
-            }
+            return text is null ? null : new string(text);
         }
         finally
         {
-            Com.Release(bag);
+            if (text is not null)
+            {
+                SysFreeString(text);
+            }
         }
     }
 
     private static string? ReadDisplayName(void* moniker)
     {
         char* name;
-        var hr = ((delegate* unmanaged[Stdcall]<void*, void*, void*, char**, int>)
-            Com.Slot(moniker, MonikerGetDisplayName))(moniker, null, null, &name);
+        int hr;
+        using (var asMoniker = ComRef<IMoniker>.Borrow(moniker))
+        {
+            hr = asMoniker.Value.GetDisplayName(null, null, &name);
+        }
 
         if (HResult.Failed(hr) || name is null)
         {
