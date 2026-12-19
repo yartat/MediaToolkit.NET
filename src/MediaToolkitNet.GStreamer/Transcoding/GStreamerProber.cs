@@ -50,8 +50,9 @@ public sealed unsafe class GStreamerProber : IMediaProber
 
     // GstDiscoverer now and then finishes before the tags of a stream have reached it, a subtitle track's most often,
     // and says nothing about it: that stream then has no tags at all, where a stream normally has at least its codec's.
-    // Reading again finds them. A stream that really has none costs these extra reads.
-    private const int Attempts = 3;
+    // Reading again finds them, but not at once: on a busy machine the misses come in bursts (four reads in a row were
+    // seen), so each try waits longer than the one before. A stream that really has none costs all of it, about half a second.
+    private const int Attempts = 10;
 
     /// <inheritdoc />
     public MediaInfo Probe(string uri)
@@ -60,14 +61,12 @@ public sealed unsafe class GStreamerProber : IMediaProber
         GstPbutils.EnsureLoaded();
         GstLayout.Require();
 
-        MediaInfo media;
-        var attempt = 1;
-        bool complete;
-        do
+        var media = Discover(uri, out var complete);
+        for (var attempt = 1; !complete && attempt < Attempts; attempt++)
         {
+            Thread.Sleep(10 * attempt);
             media = Discover(uri, out complete);
         }
-        while (!complete && attempt++ < Attempts);
 
         return media;
     }

@@ -230,6 +230,8 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         var area = new Rectangle(250, 240, 48, 48);
 
         pointer.MoveTo(output.X + area.X, output.Y + area.Y);
+
+        pointer.MoveTo(output.X + area.X, output.Y + area.Y);
         // One after the other: a process can duplicate a monitor only once at a time.
         byte[] drawn;
         byte[] bare;
@@ -245,7 +247,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
             bare = Settle(without, area);
         }
 
-        reported.Should().NotBeNull();
+        reported.Should().NotBeNull($"the pointer was put over the window, and Windows says it is {pointer.State()}");
         var position = reported!.Value;
         position.X.Should().BeInRange(area.X - 64, area.X, "the shape's corner is the pointer less its hot spot");
         position.Y.Should().BeInRange(area.Y - 64, area.Y);
@@ -541,6 +543,16 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
 
         public void MoveTo(int x, int y) => SetCursorPos(x, y);
 
+        // CURSORINFO: cbSize, flags (0 hidden, 1 showing, 2 suppressed by touch or pen), hCursor, ptScreenPos.
+        public string State()
+        {
+            var info = stackalloc int[6];
+            info[0] = 8 + sizeof(nint) + 8;
+            return GetCursorInfo(info) == 0
+                ? "unknown"
+                : $"in state {info[1]} at {info[(info[0] / 4) - 2]},{info[(info[0] / 4) - 1]}";
+        }
+
         public void Dispose()
         {
             SetCursorPos(_before.X, _before.Y);
@@ -549,6 +561,9 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
 
         [DllImport("user32.dll")]
         private static extern int GetCursorPos(Point* point);
+
+        [DllImport("user32.dll")]
+        private static extern int GetCursorInfo(int* info);
 
         [DllImport("user32.dll")]
         private static extern int SetCursorPos(int x, int y);

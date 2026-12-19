@@ -4,6 +4,7 @@
 #endregion
 
 using System.Runtime.Versioning;
+using System.Text.RegularExpressions;
 using FluentAssertions;
 using MediaToolkitNet.GStreamer;
 using Xunit;
@@ -50,10 +51,16 @@ public class GStreamerNetworkStatsTests
             "/stats",
             "( videotestsrc is-live=true pattern=white ! video/x-raw,format=I420,width=64,height=48,framerate=25/1 ! jpegenc ! rtpjpegpay name=pay0 pt=26 )");
         server.Start();
+        // Element names are numbered per process: this takes one, as any earlier jitter buffer in the test run does.
+        GStreamerElements.Exists("rtpjitterbuffer").Should().BeTrue();
         using var client = GStreamerPipeline.Parse($"rtspsrc location={server.Url("/stats")} latency=0 protocols=tcp ! fakesink sync=false");
         client.Play();
 
-        SpinWait.SpinUntil(() => Read(client, "rtpjitterbuffer0").Pushed >= 10, TimeSpan.FromSeconds(10))
+        // rtspsrc makes the jitter buffer while it connects and does not let a name be chosen, so the graph is asked for it.
+        SpinWait.SpinUntil(
+                () => Regex.Match(client.ToDot(), @"rtpjitterbuffer\d+") is { Success: true } found
+                    && Read(client, found.Value).Pushed >= 10,
+                TimeSpan.FromSeconds(10))
             .Should().BeTrue("the client's own jitter buffer sees the stream");
     }
 }
