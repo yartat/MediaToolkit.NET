@@ -56,19 +56,25 @@ public class GStreamerDiagnosticsTests
     public void TheRankOfADecoderDecidesWhetherItIsChosen()
     {
         var rank = GStreamerElements.GetRank("vp8dec")!.Value;
-        var before = DecoderOfVp8();
+        var libav = GStreamerElements.GetRank("avdec_vp8")!.Value;
         try
         {
+            // Above every other VP8 decoder: a machine may have hardware ones (nvvp8dec) beside these two.
+            GStreamerElements.SetRank("vp8dec", 1000).Should().BeTrue();
+            var vpx = DecoderOfVp8();
+
             GStreamerElements.SetRank("vp8dec", 0).Should().BeTrue();
+            GStreamerElements.SetRank("avdec_vp8", 1000).Should().BeTrue();
             var without = DecoderOfVp8();
 
             GStreamerElements.GetRank("vp8dec").Should().Be(0u);
-            before.Should().Contain("vp8dec0").And.NotContain("avdec_vp8");
-            without.Should().Contain("avdec_vp8").And.NotContain("vp8dec0\\n");
+            vpx.Should().Contain("label=\"GstVP8Dec").And.NotContain("avdec_vp8");
+            without.Should().Contain("avdec_vp8").And.NotContain("label=\"GstVP8Dec");
         }
         finally
         {
             GStreamerElements.SetRank("vp8dec", rank);
+            GStreamerElements.SetRank("avdec_vp8", libav);
         }
 
         rank.Should().BeGreaterThan(0u);
