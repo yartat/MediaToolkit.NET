@@ -303,7 +303,7 @@ internal unsafe partial interface IMFSinkWriterEx : IMFSinkWriter
     int GetTransformForStream(uint streamIndex, uint transformIndex, Guid* category, void** transform);
 }
 
-// IMFTransform is declared as far as GetAttributes, the only method called.
+// IMFTransform is declared whole, in the order of mftransform.h.
 [GeneratedComInterface]
 [Guid("bf94c121-5b05-4e6f-8000-ba598961414d")]
 [SupportedOSPlatform("windows")]
@@ -322,8 +322,59 @@ internal unsafe partial interface IMFTransform
     int GetInputStreamInfo();
 
     [PreserveSig]
-    int GetOutputStreamInfo();
+    int GetOutputStreamInfo(uint streamId, MfTransform.OutputStreamInfo* info);
 
     [PreserveSig]
     int GetAttributes(void** attributes);
+
+    [PreserveSig]
+    int GetInputStreamAttributes();
+
+    [PreserveSig]
+    int GetOutputStreamAttributes();
+
+    [PreserveSig]
+    int DeleteInputStream();
+
+    [PreserveSig]
+    int AddInputStreams();
+
+    [PreserveSig]
+    int GetInputAvailableType();
+
+    [PreserveSig]
+    int GetOutputAvailableType();
+
+    [PreserveSig]
+    int SetInputType(uint streamId, void* mediaType, uint flags);
+
+    [PreserveSig]
+    int SetOutputType(uint streamId, void* mediaType, uint flags);
+
+    [PreserveSig]
+    int GetInputCurrentType();
+
+    [PreserveSig]
+    int GetOutputCurrentType();
+
+    [PreserveSig]
+    int GetInputStatus();
+
+    [PreserveSig]
+    int GetOutputStatus();
+
+    [PreserveSig]
+    int SetOutputBounds();
+
+    [PreserveSig]
+    int ProcessEvent();
+
+    [PreserveSig]
+    int ProcessMessage(int message, nuint parameter);
+
+    [PreserveSig]
+    int ProcessInput(uint streamId, void* sample, uint flags);
+
+    [PreserveSig]
+    int ProcessOutput(uint flags, uint count, MfTransform.OutputDataBuffer* buffers, uint* status);
 }

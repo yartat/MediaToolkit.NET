@@ -1,4 +1,4 @@
-﻿#region Copyright
+#region Copyright
 // Copyright (c) 2026 Yaroslav V Tatarenko.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
@@ -33,6 +33,7 @@ static int Usage()
           decode <file> [seconds]      decode with FFmpeg and report frame stats
           rec-audio <seconds>          capture audio from the default device
           rec-video <seconds>          capture video from the default camera
+          convert [seconds]            convert camera frames to 320x240 BGRA and microphone sound to 16 kHz mono (Windows only)
           rec-file <seconds> <file>    record the camera to a file
           rec-audio-file <sec> <file>  record audio to a file
                                        either takes --fragmented: an MP4 that plays even if the recording is cut off (Windows only)
@@ -86,6 +87,7 @@ static int Run(string[] args)
             "decode" => Decode(Argument(args, 1, "file path"), Seconds(args, 2, 5)),
             "rec-audio" => RecordAudio(Seconds(args, 1, 3)),
             "rec-video" => RecordVideo(Seconds(args, 1, 3)),
+            "convert" => Convert(Seconds(args, 1, 3)),
             "desktop" => DesktopCommand.Run(args),
             "tags" => ShellCommand.Tags(args),
             "thumbnail" => ShellCommand.Thumbnail(args),
@@ -418,6 +420,92 @@ static int RecordVideo(int seconds)
 
     Console.WriteLine($"Frames received: {frames} ({frames / (double)seconds:0.0} fps)");
     return 0;
+}
+
+static int Convert(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("convert is Windows only.");
+        return 1;
+    }
+
+    // Each part reports what it lacks and leaves the other to run.
+    var video = Try("video", () => ConvertCamera(seconds));
+    var audio = Try("audio", () => ConvertMicrophone(seconds));
+    return video && audio ? 0 : 3;
+
+    static bool Try(string what, Action convert)
+    {
+        try
+        {
+            convert();
+            return true;
+        }
+        catch (Exception ex) when (ex is MediaToolkitNetException or MediaBackendUnavailableException or ArgumentException)
+        {
+            Console.Error.WriteLine($"No {what}: {ex.Message}");
+            return false;
+        }
+    }
+}
+
+static void ConvertCamera(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    using var capture = MediaToolkitNetBackends.CreateVideoCapture(VideoCaptureSettings.Default);
+    var target = new VideoFormat(320, 240, PixelFormat.Bgra32, capture.Format.FrameRate);
+    using var converter = new MediaFoundationVideoConverter(capture.Format, target);
+    Console.WriteLine($"Video: {capture.Format} -> {target}");
+
+    var captured = 0;
+    var converted = 0;
+    capture.FrameCaptured += (in VideoFrame frame) =>
+    {
+        captured++;
+        converter.Convert(frame, (in VideoFrame _) => converted++);
+    };
+    capture.Failed += (_, error) => Console.Error.WriteLine($"  failure: {error.Message}");
+
+    capture.Start();
+    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+    capture.Stop();
+
+    Console.WriteLine($"Frames: {captured} captured, {converted} converted");
+}
+
+static void ConvertMicrophone(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    using var capture = MediaToolkitNetBackends.CreateAudioCapture(AudioCaptureSettings.Default);
+    var target = new AudioFormat(16000, 1, SampleFormat.S16);
+    using var converter = new MediaFoundationAudioConverter(capture.Format, target);
+    Console.WriteLine($"Audio: {capture.Format} -> {target}");
+
+    long captured = 0;
+    long converted = 0;
+    AudioFrameHandler count = (in AudioFrame output) => converted += output.SampleCount;
+    capture.FrameCaptured += (in AudioFrame frame) =>
+    {
+        captured += frame.SampleCount;
+        converter.Convert(frame, count);
+    };
+    capture.Failed += (_, error) => Console.Error.WriteLine($"  failure: {error.Message}");
+
+    capture.Start();
+    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+    capture.Stop();
+    converter.Flush(count);
+
+    Console.WriteLine($"Samples: {captured} captured, {converted} converted");
 }
 
 static int RecordToFile(int seconds, string outputPath, MediaCodec codec, bool fragmented)

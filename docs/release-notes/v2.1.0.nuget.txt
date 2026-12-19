@@ -1,0 +1,13 @@
+MediaToolkit.NET 2.1.0 - converters for frames and sound in the Windows backend.
+
+ADDED TO MediaToolkitNet.Windows: MediaFoundationVideoConverter changes the pixel format and size of a VideoFrame (NV12,
+YUY2, I420, BGR24, BGRA; UYVY as input; the picture is stretched, the frame rate kept), and MediaFoundationAudioConverter
+the sample format, rate and channel count of an AudioFrame (interleaved U8, S16, S32, F32).
+
+The other packages have no changes and are released under the same version.
+
+TESTED on Windows 11: each format pair above, padded and bottom-up input, rate and channel conversion, and a camera and a
+microphone through the sample's convert command.
+
+NOT INCLUDED: rotation, cropping, mirroring, deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio,
+a GPU path, and use inside the recorder or the player. Speed was not measured.

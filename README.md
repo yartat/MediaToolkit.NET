@@ -1,4 +1,4 @@
-﻿# MediaToolkit.NET
+# MediaToolkit.NET
 
 [![Build](https://github.com/yartat/MediaToolkit.NET/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yartat/MediaToolkit.NET/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/v/MediaToolkitNet.All.svg?label=MediaToolkitNet.All)](https://www.nuget.org/packages/MediaToolkitNet.All)
@@ -827,6 +827,23 @@ sample prints them. Audio encoders are not chosen.
 was recorded can be played even if the process dies before `Stop`: in a test of ten seconds, all but two frames. A file
 that was cut off has no length of its own (Windows reports zero and cannot seek in it, though it plays and transcodes it);
 transcoding or remuxing it gives an ordinary file. `.mp4`, `.m4v` and `.m4a` only; `--fragmented` in the sample.
+
+**Converting frames and sound.** `MediaFoundationVideoConverter` changes the pixel format and size of a `VideoFrame` (the
+picture is stretched; the frame rate stays), and `MediaFoundationAudioConverter` the sample format, rate and channel count
+of an `AudioFrame`. Both use Windows' own transforms, in memory, and hand the result to a handler before they return:
+
+```csharp
+using var video = new MediaFoundationVideoConverter(
+    camera.Format, new VideoFormat(320, 240, PixelFormat.Bgra32, camera.Format.FrameRate));
+camera.FrameCaptured += (in VideoFrame frame) => video.Convert(frame, (in VideoFrame small) => Show(small));
+
+using var audio = new MediaFoundationAudioConverter(microphone.Format, new AudioFormat(16000, 1, SampleFormat.S16));
+microphone.FrameCaptured += (in AudioFrame frame) => audio.Convert(frame, Send);
+// audio.Flush(Send) hands out what the resampler still holds.
+```
+
+Video formats are NV12, YUY2, I420, BGR24 and BGRA, and UYVY as input only; audio is interleaved U8, S16, S32 and F32.
+Camera frames in MJPEG are not taken. `convert` in the sample.
 
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 

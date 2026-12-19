@@ -168,6 +168,9 @@ public static class WinGuids
     /// <summary>MF_MT_AUDIO_AVG_BYTES_PER_SECOND.</summary>
     public static readonly Guid AudioAverageBytesPerSecond = new("1aab75c8-cfef-451c-ab95-ac034b8e1731");
 
+    /// <summary>MF_MT_AUDIO_CHANNEL_MASK.</summary>
+    public static readonly Guid AudioChannelMask = new("55fb5765-644a-4caf-8479-938983bb1588");
+
     // --------------------------------------------------------- major types
 
     /// <summary>MFMediaType_Video.</summary>

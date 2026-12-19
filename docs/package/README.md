@@ -241,7 +241,8 @@ Beyond the shared interfaces, each backend offers what its stack does:
 - **Windows:** monitor capture with changed areas and the pointer
   (`DesktopCapture`), window and monitor capture (`GraphicsCapture`), the sound
   of one process (`WasapiCapture.ForProcess`), exclusive and low-latency WASAPI
-  (`WasapiMode`), volume, sessions and device events (`AudioEndpointVolume`,
+  (`WasapiMode`), converters for frames and sound (`MediaFoundationVideoConverter`,
+  `MediaFoundationAudioConverter`), volume, sessions and device events (`AudioEndpointVolume`,
   `AudioSession`, `AudioDeviceNotifications`), camera controls, a Media
   Foundation player, prober and transcoder, fragmented MP4 recording, picture
   files (`ImageFiles`), thumbnails and file properties (`ShellThumbnails`,
