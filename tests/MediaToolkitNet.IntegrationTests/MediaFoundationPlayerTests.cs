@@ -28,6 +28,20 @@ public sealed class MediaPlayerFactAttribute : FactAttribute
             : null;
 }
 
+/// <summary>A media player fact that also needs FFmpeg, whose prober reads back what was written.</summary>
+public sealed class MediaPlayerAndFFmpegFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="MediaPlayerAndFFmpegFactAttribute"/> class.</summary>
+    public MediaPlayerAndFFmpegFactAttribute() => Skip = new MediaPlayerFactAttribute().Skip ?? FFmpegEnvironment.SkipReason;
+}
+
+/// <summary>A media player fact that also needs an audio output: without one the engine plays no sound to be heard.</summary>
+public sealed class MediaPlayerSoundFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="MediaPlayerSoundFactAttribute"/> class.</summary>
+    public MediaPlayerSoundFactAttribute() => Skip = new MediaPlayerFactAttribute().Skip ?? new ProcessLoopbackFactAttribute().Skip;
+}
+
 /// <summary>
 /// The player on the Media Engine, with a two-second file of one colour and a 440 Hz tone. Frames come back from the engine's
 /// frame server; the sound is played by Windows and heard by capturing this process's own output.
@@ -184,7 +198,7 @@ public unsafe class MediaFoundationPlayerTests
         first.Should().BeGreaterThan(0.8, "playing goes on from the place seeked to");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void TheSoundIsPlayedAtTheVolumeSet()
     {
         using var media = new TestMedia();
@@ -266,7 +280,11 @@ public unsafe class MediaFoundationPlayerTests
         WindowsBackend.Instance.Capabilities.Should().HaveFlag(BackendCapabilities.Playback);
         using var player = WindowsBackend.Instance.CreatePlayer();
         player.Should().BeOfType<MediaFoundationPlayer>();
-        MediaToolkitNet.MediaToolkitNetBackends.Select(BackendCapabilities.Playback)?.Name.Should().NotBe("windows");
+        // Where neither mpv nor FFmpeg is installed, as on a bare CI runner, the Windows player is the only one there is.
+        var another = MediaToolkitNet.MediaToolkitNetBackends.Available
+            .Any(backend => backend.Name != "windows" && backend.Capabilities.HasFlag(BackendCapabilities.Playback));
+        var chosen = MediaToolkitNet.MediaToolkitNetBackends.Select(BackendCapabilities.Playback)!.Name;
+        (chosen == "windows").Should().Be(!another, $"'{chosen}' was chosen and the Windows player comes after every other");
     }
 
     internal static string Movie(TestMedia media, int seconds = 2)

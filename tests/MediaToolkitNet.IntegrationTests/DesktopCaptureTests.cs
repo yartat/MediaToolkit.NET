@@ -42,6 +42,34 @@ public sealed class DesktopFactAttribute : FactAttribute
     }
 }
 
+/// <summary>
+/// A desktop fact that also needs Windows to show the pointer. A session nobody has a mouse in, a hosted CI runner for one,
+/// keeps it suppressed, and there is then no pointer to report or draw.
+/// </summary>
+public sealed unsafe class PointerFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="PointerFactAttribute"/> class.</summary>
+    public PointerFactAttribute()
+    {
+        Skip = new DesktopFactAttribute().Skip;
+        if (Skip is not null)
+        {
+            return;
+        }
+
+        // CURSORINFO: cbSize, flags (1 is showing), hCursor, ptScreenPos.
+        var info = stackalloc int[6];
+        info[0] = 8 + sizeof(nint) + 8;
+        if (GetCursorInfo(info) == 0 || info[1] != 1)
+        {
+            Skip = "Windows shows no pointer in this session.";
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetCursorInfo(int* info);
+}
+
 /// <summary>Desktop Duplication: the monitors, and a picture of one checked against GDI's.</summary>
 [SupportedOSPlatform("windows")]
 public unsafe class DesktopCaptureTests(ITestOutputHelper log)
@@ -216,7 +244,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         reported.Wait(TimeSpan.FromSeconds(4)).Should().BeTrue("the window is delivered when the next frame is due");
     }
 
-    [DesktopFact]
+    [PointerFact]
     public void ThePointerIsReportedAndDrawnWhenAskedFor()
     {
         var output = DesktopCapture.GetOutputs()[0];
@@ -255,7 +283,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         drawn.Count(p => p != TestWindow.Red).Should().BeGreaterThan(10, "the pointer is over the window");
     }
 
-    [DesktopFact]
+    [PointerFact]
     public void AMonochromePointerFollowsItsMasksOnTheScreen()
     {
         // Rows of 32 pixels in four runs of eight: black, white, see-through, inverting (AND 0011, XOR 0101).
@@ -278,7 +306,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         Near(colours[3], Color.FromArgb(255 - TestWindow.Red, 155, 225));
     }
 
-    [DesktopFact]
+    [PointerFact]
     public void AMaskedColourPointerReplacesAndInvertsOnTheScreen()
     {
         // The left half puts its colour there; the right half, masked and white, inverts what is under it. No alpha.

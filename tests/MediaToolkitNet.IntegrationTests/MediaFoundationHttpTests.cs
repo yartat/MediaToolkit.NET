@@ -158,7 +158,7 @@ public class MediaFoundationHttpTests
         server.Ranges.Should().NotBeEmpty("the file came from the server, in pieces, not from a copy on disk");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerAndFFmpegFact]
     public async Task TheTranscoderReadsAFileOverHttp()
     {
         using var media = new TestMedia();
