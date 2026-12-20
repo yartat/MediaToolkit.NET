@@ -69,7 +69,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
     /// <inheritdoc />
     public TranscodeCapabilities Capabilities =>
-        TranscodeCapabilities.VideoEncode | TranscodeCapabilities.AudioEncode | TranscodeCapabilities.Trim;
+        TranscodeCapabilities.StreamCopy | TranscodeCapabilities.MultipleAudio | TranscodeCapabilities.VideoEncode | TranscodeCapabilities.AudioEncode | TranscodeCapabilities.Trim;
 
     /// <inheritdoc />
     public IReadOnlyList<TranscodeIssue> Validate(TranscodeRequest request) => Resolve(request).Issues;
@@ -97,11 +97,14 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
     private sealed record AudioJob(int Source, int SampleRate, int Channels, int Bitrate);
 
+    private sealed record CopyJob(int Source, MediaStreamKind Kind, MediaCodec Codec);
+
     private sealed record Plan(
         IReadOnlyList<TranscodeIssue> Issues,
         MediaInfo? Info,
         VideoJob? Video,
         AudioJob? Audio,
+        IReadOnlyList<CopyJob> Copies,
         TimeSpan Start,
         TimeSpan? End);
 
@@ -111,8 +114,9 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         var issues = new List<TranscodeIssue>();
         void Error(string message) => issues.Add(new TranscodeIssue(TranscodeIssueSeverity.Error, message));
         void Warn(string message) => issues.Add(new TranscodeIssue(TranscodeIssueSeverity.Warning, message));
+        var copies = new List<CopyJob>();
         Plan Done(MediaInfo? info = null, VideoJob? video = null, AudioJob? audio = null) =>
-            new(issues, info, video, audio, request.Start ?? TimeSpan.Zero, request.End);
+            new(issues, info, video, audio, copies, request.Start ?? TimeSpan.Zero, request.End);
 
         var extension = Path.GetExtension(request.Output).ToLowerInvariant();
         if (extension is not (".mp4" or ".m4v" or ".m4a") || request.Container is not (MediaContainer.Auto or MediaContainer.Mp4))
@@ -133,12 +137,6 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         if (request.Inputs.Count != 1)
         {
             Error(request.Inputs.Count == 0 ? "the request names no input" : "Media Foundation takes one input; combine them first");
-            return Done();
-        }
-
-        if (request.Streams.Count == 0)
-        {
-            Error("Media Foundation re-encodes and cannot copy streams: ask for a video and an audio stream with OutputStream.Video and OutputStream.Audio");
             return Done();
         }
 
@@ -170,7 +168,23 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
         VideoJob? video = null;
         AudioJob? audio = null;
-        foreach (var output in request.Streams)
+        // A request that names no streams is a change of container: everything is copied, or the job is refused.
+        IReadOnlyList<OutputStream> wanted = request.Streams;
+        if (wanted.Count == 0)
+        {
+            wanted =
+            [
+                OutputStream.Copy(StreamSource.All(MediaStreamKind.Video)),
+                OutputStream.Copy(StreamSource.All(MediaStreamKind.Audio)),
+                OutputStream.Copy(StreamSource.All(MediaStreamKind.Subtitle)),
+            ];
+            foreach (var skipped in info.Streams.Where(s => s.IsAttachedPicture || s.Kind is MediaStreamKind.Data or MediaStreamKind.Attachment))
+            {
+                Warn($"{skipped} is not carried over");
+            }
+        }
+
+        foreach (var output in wanted)
         {
             if (output.Language is not null || output.Title is not null || output.IsDefault is not null || output.IsForced is not null)
             {
@@ -211,21 +225,66 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     break;
                 case DropStream:
                     break;
+                case CopyStream copy when Matching(info, copy.Source).FirstOrDefault(s => s.Kind is MediaStreamKind.Video or MediaStreamKind.Audio) is { } found:
+                    // An input or a language Media Foundation cannot go by: Pick says which.
+                    if (copy.Source.Input != 0 || copy.Source.Language is not null)
+                    {
+                        Pick(info, copy.Source, found.Kind, Error);
+                        break;
+                    }
+
+                    foreach (var stream in Matching(info, copy.Source).Where(s => s.Kind is MediaStreamKind.Video or MediaStreamKind.Audio))
+                    {
+                        // What the MP4 sink was seen to write as it stands. Anything else fails at the very end, or worse.
+                        if (stream.Kind == MediaStreamKind.Video
+                            ? stream.Codec is not (MediaCodec.H264 or MediaCodec.Hevc)
+                            : stream.Codec is not (MediaCodec.Aac or MediaCodec.Mp3 or MediaCodec.Ac3))
+                        {
+                            Error($"Media Foundation copies H.264, HEVC, AAC, MP3 and AC-3 into MP4, not {stream.Codec?.ToString() ?? "the unrecognised format"} of {stream.Kind} stream {stream.Index}");
+                        }
+
+                        copies.Add(new CopyJob(stream.Index, stream.Kind, stream.Codec ?? MediaCodec.Default));
+                    }
+
+                    break;
                 default:
                     // "Every stream of a kind" that finds none, as for subtitles in a file without any, is passed over.
                     if (output.Source.MatchesAll && Matching(info, output.Source).Count == 0)
                     {
+                        if (output is CopyStream && output.Source.Kind == MediaStreamKind.Subtitle)
+                        {
+                            Warn("Media Foundation does not report subtitle streams, so any the input has are not carried over");
+                        }
+
                         break;
                     }
 
-                    Error(output is CopyStream
-                        ? $"Media Foundation cannot copy {output.Source}, only re-encode it"
-                        : $"Media Foundation cannot carry out {output.GetType().Name} for {output.Source}: it handles video and audio only");
+                    Error($"Media Foundation cannot carry out {output.GetType().Name} for {output.Source}: it handles video and audio only");
                     break;
             }
         }
 
-        if (video is null && audio is null && !issues.Any(i => i.Severity == TranscodeIssueSeverity.Error))
+        if (copies.Count(c => c.Kind == MediaStreamKind.Video) + (video is null ? 0 : 1) > 1)
+        {
+            Error("Media Foundation writes one video stream");
+        }
+
+        // The MP4 reader lists streams last first, the Matroska one first first.
+        if (request.Streams.Count == 0 && info.Container == MediaContainer.Mp4)
+        {
+            var ordered = copies.OrderBy(c => c.Kind).ThenByDescending(c => c.Source).ToList();
+            copies.Clear();
+            copies.AddRange(ordered);
+        }
+
+        var taken = copies.Select(c => c.Source).ToList();
+        taken.AddRange(new[] { video?.Source, audio?.Source }.OfType<int>());
+        if (taken.Count != taken.Distinct().Count())
+        {
+            Error("Media Foundation writes each input stream once");
+        }
+
+        if (video is null && audio is null && copies.Count == 0 && !issues.Any(i => i.Severity == TranscodeIssueSeverity.Error))
         {
             Error("the request leaves nothing to write");
         }
@@ -477,8 +536,64 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
     // ----------------------------------------------------------------- execution
 
+    // MP4 needs decode times, and the sink drops every frame whose time it cannot place. The Matroska reader gives none and the
+    // MP4 reader not on every sample, so all copied video gets its own: the presentation times in order, held back by the depth
+    // of the reordering.
+    private sealed class DecodeOrder : IDisposable
+    {
+        public const int Window = 16; // The deepest reordering H.264 and HEVC allow.
+
+        private readonly Queue<(nint Sample, long Time)> _held = new();
+        private readonly List<long> _times = [];
+        private long? _delay;
+        private long _last = -TimeSpan.TicksPerMillisecond;
+
+        public void Add(void* sample, long time)
+        {
+            Com.AddRef(sample);
+            _held.Enqueue(((nint)sample, time));
+            var at = _times.BinarySearch(time);
+            _times.Insert(at < 0 ? ~at : at, time);
+        }
+
+        /// <summary>The next sample that can be written, which the caller releases.</summary>
+        public bool TryTake(bool drain, out void* sample, out long time, out long decode)
+        {
+            sample = null;
+            time = decode = 0;
+            if (_held.Count == 0 || (!drain && _held.Count <= Window))
+            {
+                return false;
+            }
+
+            _delay ??= Math.Max(0, _held.Select((h, i) => _times[i] - h.Time).Max());
+            var (held, shown) = _held.Dequeue();
+            sample = (void*)held;
+            time = shown;
+            // The sink drops samples with a negative decode time, so the first ones are crowded into the start.
+            decode = Math.Max(Math.Min(_times[0] - _delay.Value, shown), _last + TimeSpan.TicksPerMillisecond);
+            _last = decode;
+            _times.RemoveAt(0);
+            return true;
+        }
+
+        public void Dispose()
+        {
+            while (_held.TryDequeue(out var held))
+            {
+                Com.Release((void*)held.Sample);
+            }
+        }
+    }
+
     private sealed class StreamState(uint writerIndex, bool isVideo)
     {
+        /// <summary>Set for copied video, whose decode times are made here.</summary>
+        public DecodeOrder? Order { get; init; }
+
+        /// <summary>Copied video frames shown after the end, kept until it is known whether an earlier one needs them.</summary>
+        public List<(nint Sample, long Time)> Past { get; } = [];
+
         public uint WriterIndex { get; } = writerIndex;
 
         public bool IsVideo { get; } = isVideo;
@@ -554,13 +669,13 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     {
         ComPtr reader = default;
         ComPtr writer = default;
+        var states = new Dictionary<uint, StreamState>();
         try
         {
             reader = OpenReader(input, plan.Video is not null, manager);
             writer = OpenWriter(output, manager);
             HResult.ThrowIfFailed(Mf.SetStreamSelection(reader.Pointer, MfApi.AllStreams, selected: false), "IMFSourceReader::SetStreamSelection");
 
-            var states = new Dictionary<uint, StreamState>();
             if (plan.Video is { } video)
             {
                 states[(uint)video.Source] = new StreamState(AddVideo(reader.Pointer, writer.Pointer, video, out var encoder), isVideo: true);
@@ -572,8 +687,20 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                 states[(uint)audio.Source] = new StreamState(AddAudio(reader.Pointer, writer.Pointer, audio), isVideo: false);
             }
 
+            foreach (var copy in plan.Copies)
+            {
+                var picture = copy.Kind == MediaStreamKind.Video;
+                states[(uint)copy.Source] = new StreamState(AddCopy(reader.Pointer, writer.Pointer, copy), picture) { Order = picture ? new DecodeOrder() : null };
+            }
+
             if (plan.Start > TimeSpan.Zero)
             {
+                // Copied video can only begin at a key frame, so everything else begins where that one is.
+                if (plan.Copies.FirstOrDefault(c => c.Kind == MediaStreamKind.Video) is { } first)
+                {
+                    plan = plan with { Start = KeyFrameBefore(reader.Pointer, (uint)first.Source, plan.Start) };
+                }
+
                 HResult.ThrowIfFailed(Mf.SetCurrentPosition(reader.Pointer, plan.Start.Ticks), "IMFSourceReader::SetCurrentPosition");
             }
 
@@ -593,8 +720,33 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
         finally
         {
+            foreach (var state in states.Values)
+            {
+                state.Order?.Dispose();
+                state.Past.ForEach(p => Com.Release((void*)p.Sample));
+            }
+
             writer.Dispose();
             reader.Dispose();
+        }
+    }
+
+    private static TimeSpan KeyFrameBefore(void* reader, uint stream, TimeSpan start)
+    {
+        HResult.ThrowIfFailed(Mf.SetCurrentPosition(reader, start.Ticks), "IMFSourceReader::SetCurrentPosition");
+        while (true)
+        {
+            HResult.ThrowIfFailed(Mf.ReadSample(reader, stream, out _, out var flags, out var time, out var sample), "IMFSourceReader::ReadSample");
+            if (sample is not null)
+            {
+                Com.Release(sample);
+                return TimeSpan.FromTicks(time);
+            }
+
+            if ((flags & MfApi.EndOfStream) != 0)
+            {
+                return start;
+            }
         }
     }
 
@@ -633,6 +785,14 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     continue;
                 }
 
+                if (time >= end && state.Order is not null && state.Past.Count < DecodeOrder.Window)
+                {
+                    // Frames shown before the end may still follow, and need this one to be decoded.
+                    Com.AddRef(sample);
+                    state.Past.Add(((nint)sample, time));
+                    continue;
+                }
+
                 if (time >= end)
                 {
                     // Nothing more is wanted from this stream; stop the reader producing it.
@@ -655,8 +815,24 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                 }
 
                 var shifted = Math.Max(0, time - start);
-                HResult.ThrowIfFailed(Mf.SetSampleTime(sample, shifted), "IMFSample::SetSampleTime");
-                HResult.ThrowIfFailed(Mf.WriteSample(writer, state.WriterIndex, sample), "IMFSinkWriter::WriteSample");
+                if (state.Order is { } order)
+                {
+                    foreach (var (past, shown) in state.Past)
+                    {
+                        order.Add((void*)past, shown - start);
+                        Com.Release((void*)past);
+                    }
+
+                    state.Past.Clear();
+                    order.Add(sample, shifted);
+                    WriteHeld(writer, state, drain: false);
+                }
+                else
+                {
+                    HResult.ThrowIfFailed(Mf.SetSampleTime(sample, shifted), "IMFSample::SetSampleTime");
+                    HResult.ThrowIfFailed(Mf.WriteSample(writer, state.WriterIndex, sample), "IMFSinkWriter::WriteSample");
+                }
+
                 position = Math.Max(position, shifted + duration);
 
                 if (progress is not null && clock.Elapsed - lastReport >= ProgressInterval)
@@ -674,7 +850,29 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             }
         }
 
+        foreach (var state in states.Values)
+        {
+            WriteHeld(writer, state, drain: true);
+        }
+
         return TimeSpan.FromTicks(position);
+    }
+
+    private static void WriteHeld(void* writer, StreamState state, bool drain)
+    {
+        while (state.Order is { } order && order.TryTake(drain, out var sample, out var time, out var decode))
+        {
+            try
+            {
+                HResult.ThrowIfFailed(Mf.SetSampleTime(sample, time), "IMFSample::SetSampleTime");
+                HResult.ThrowIfFailed(Mf.SetUint64(sample, WinGuids.DecodeTimestamp, (ulong)decode), "SetUINT64(decode time)");
+                HResult.ThrowIfFailed(Mf.WriteSample(writer, state.WriterIndex, sample), "IMFSinkWriter::WriteSample");
+            }
+            finally
+            {
+                Com.Release(sample);
+            }
+        }
     }
 
     private static ComPtr OpenReader(string input, bool scaleVideo, void* manager)
@@ -800,6 +998,23 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
 
         return index;
+    }
+
+    // The stream's own type on both sides of the writer and as what the reader delivers: nothing is decoded.
+    private static uint AddCopy(void* reader, void* writer, CopyJob job)
+    {
+        HResult.ThrowIfFailed(Mf.GetNativeMediaType(reader, (uint)job.Source, 0, out var type), "IMFSourceReader::GetNativeMediaType");
+        try
+        {
+            HResult.ThrowIfFailed(Mf.SelectAndSet(reader, (uint)job.Source, type), "IMFSourceReader::SetCurrentMediaType(copy)");
+            HResult.ThrowIfFailed(Mf.AddStream(writer, type, out var index), $"IMFSinkWriter::AddStream({job.Codec} copy)");
+            HResult.ThrowIfFailed(Mf.SetInputMediaType(writer, index, type, null), $"IMFSinkWriter::SetInputMediaType({job.Codec} copy)");
+            return index;
+        }
+        finally
+        {
+            Com.Release(type);
+        }
     }
 
     private static void SetVideoShape(void* type, VideoJob job)

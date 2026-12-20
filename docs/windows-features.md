@@ -52,9 +52,9 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 |---|---|---|---|
 | Probing (Source Reader) | Streams, duration, formats | yes | `MediaFoundationProber` |
 | Listing MFTs (`MFTEnumEx`) | Installed encoders and decoders | yes | `MediaFoundationCodecs.List` |
-| Transcoding (Source Reader, Sink Writer) | Re-encode a file | partial | H.264/HEVC and AAC, with trim, scaling and frame rate |
+| Transcoding (Source Reader, Sink Writer) | Re-encode a file | partial | Encodes H.264/HEVC and AAC, with trim, scaling and frame rate |
 | Other Windows codecs | AV1, VP9, MP3, WMA, FLAC, ALAC (some need extensions) | no | not offered as output |
-| Stream copy (remux) | Change the container or cut without re-encoding | no | the transcoder refuses and says so |
+| Stream copy (remux) | Change the container or cut without re-encoding | yes | H.264, HEVC, AAC, MP3, AC-3 into MP4; no subtitles; MP4 edit lists are not honoured |
 | Subtitles and chapters | Carry over or burn in | no | |
 | Recording your own frames (Sink Writer) | Encode from application code | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC, PCM in `.wav`; MJPEG is mapped but has no encoder here |
 | Fragmented MP4 | The file survives a killed process | partial | `MediaFoundationRecorder(fragmented: true)`; the transcoder does not write it |
@@ -142,5 +142,5 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 
 Proposed next, not yet agreed:
 
-5. Stream copy without re-encoding, and the missing codecs.
+5. ~~Stream copy without re-encoding~~ done (see Encoding); the missing codecs remain.
 6. Video output into a window and the player's controls.

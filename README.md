@@ -955,10 +955,17 @@ var result = await new MediaFoundationTranscoder(hardwareEncoders: true).RunAsyn
 ```
 
 It does less than the FFmpeg backend and refuses the rest with a reason: one video stream (H.264 or HEVC) and one AAC audio
-stream, from one input into `.mp4`, `.m4v` or `.m4a`; no stream copy, filters, quality-based rate control, encoder options, tags or
+stream encoded, from one input into `.mp4`, `.m4v` or `.m4a`; no filters, quality-based rate control, encoder options, tags or
 chapters (the chapters and tags of the input are not carried over, which the validation warns about). The AAC encoder takes 44.1
 or 48 kHz, one or two channels and 96, 128, 160 or 192 kb/s; another bit rate is rounded to the nearest and reported.
 Which video encoders there are depends on the machine, and many have none for HEVC: such a request is refused too.
+**Stream copy.** `OutputStream.Copy` and `TranscodeRequest.Remux` move H.264 or HEVC video and AAC, MP3 or AC-3 sound into MP4
+without decoding them, any number of sound tracks, and one stream can be copied while the other is re-encoded. A copy that is
+trimmed starts at the key frame at or before `Start`. Other codecs are refused; H.264 from MPEG-TS and AAC from AVI are not
+recognised by Windows and are refused too. Windows does not report subtitle streams, so a remux warns that they are not
+carried over, and it takes no account of an MP4's edit list: in such a file with B-frames the picture comes out later than
+the sound by the reordering delay (80 ms in the test files), re-encoded or copied.
+
 The prober reads streams, codecs, sizes and duration; Media Foundation gives it no tags or chapters. The registry tries it
 after FFmpeg, GStreamer and mpv. `transcode in.mp4 out.mp4 --backend windows --vcodec Hevc --size 1280x720` tries it.
 

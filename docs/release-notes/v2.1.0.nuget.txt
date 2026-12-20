@@ -1,8 +1,13 @@
-MediaToolkit.NET 2.1.0 - converters for frames and sound in the Windows backend.
+MediaToolkit.NET 2.1.0 - converters and stream copy in the Windows backend.
 
 ADDED TO MediaToolkitNet.Windows: MediaFoundationVideoConverter changes the pixel format and size of a VideoFrame (NV12,
 YUY2, I420, BGR24, BGRA; UYVY as input; the picture is stretched, the frame rate kept), and MediaFoundationAudioConverter
 the sample format, rate and channel count of an AudioFrame (interleaved U8, S16, S32, F32).
+
+ADDED: MediaFoundationTranscoder copies H.264, HEVC, AAC, MP3 and AC-3 into MP4 without decoding (OutputStream.Copy,
+TranscodeRequest.Remux), with trim from a key frame. Windows does not report subtitle streams, so they are not carried over,
+and ignores an MP4's edit list, which delays the picture against the sound by the B-frame reordering (80 ms in tests).
+H.264 from MPEG-TS and AAC from AVI are refused.
 
 The other packages have no changes and are released under the same version.
 

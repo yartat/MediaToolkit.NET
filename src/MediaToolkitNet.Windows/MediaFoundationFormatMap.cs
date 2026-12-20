@@ -134,7 +134,7 @@ public static class MediaFoundationFormatMap
             return (MediaCodec.Mp3, "mp3");
         }
 
-        if (subtype == WinGuids.FromWaveFormatTag(0x2000))
+        if (subtype == WinGuids.FromWaveFormatTag(0x2000) || subtype == WinGuids.AudioDolbyAc3)
         {
             return (MediaCodec.Ac3, "ac3");
         }

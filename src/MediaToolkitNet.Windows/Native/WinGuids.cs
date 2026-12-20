@@ -121,6 +121,12 @@ public static class WinGuids
     /// <summary>CODECAPI_AVEncMPVGOPSize, the distance between key frames, passed to an encoder as a setting.</summary>
     public static readonly Guid EncoderGopSize = new("95f31b26-95a4-41aa-9303-246a7fc6eef1");
 
+    /// <summary>MFSampleExtension_DecodeTimestamp, when a coded sample is to be decoded, if not when it is shown.</summary>
+    public static readonly Guid DecodeTimestamp = new("73a954d4-09e2-4861-befc-94bd97c08e6e");
+
+    /// <summary>MFAudioFormat_Dolby_AC3, the subtype the MP4 reader gives AC-3.</summary>
+    public static readonly Guid AudioDolbyAc3 = new("e06d802c-db46-11cf-b4d1-00805f6cbbea");
+
     // ------------------------------------------------- Media type attributes
 
     /// <summary>MF_MT_MAJOR_TYPE.</summary>
