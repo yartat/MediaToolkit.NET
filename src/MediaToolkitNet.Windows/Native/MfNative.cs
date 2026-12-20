@@ -88,6 +88,20 @@ public static unsafe partial class MfApi
         public Guid Subtype;
     }
 
+    /// <summary>MFCreateDXGISurfaceBuffer: a media buffer that is a texture.</summary>
+    [LibraryImport("mfplat.dll")]
+    public static partial int MFCreateDXGISurfaceBuffer(
+        Guid* iid, void* surface, uint subresource, int bottomUpWhenLinear, void** buffer);
+
+    /// <summary>MFTEnum2: like <c>MFTEnumEx</c>, filtered by attributes such as the adapter's LUID.</summary>
+    [LibraryImport("mfplat.dll")]
+    public static partial int MFTEnum2(
+        Guid category, uint flags, RegisterTypeInfo* inputType, RegisterTypeInfo* outputType, void* attributes,
+        void*** activates, uint* count);
+
+    /// <summary>MFT_ENUM_ADAPTER_LUID, <c>mfapi.h</c>.</summary>
+    public static readonly Guid EnumAdapterLuid = new("1d39518c-e220-4da8-a07f-ba172552d6b1");
+
     /// <summary>MFTEnumEx.</summary>
     [LibraryImport("mfplat.dll")]
     public static partial int MFTEnumEx(

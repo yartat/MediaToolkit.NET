@@ -8,8 +8,12 @@ ADDED: GpuDevice, GpuFrame and D3D11VideoConverter change the size and format of
 the result in a texture (BGRA, NV12, YUY2 in; BGRA, NV12 out).
 
 ADDED: GraphicsCapture and DesktopCapture hand out texture frames (TextureCaptured, TryGrabTexture), on a given device or
-their own. DesktopCapture takes only the monitor's adapter and draws no pointer into textures. Encoders do not take them.
+their own. DesktopCapture takes only the monitor's adapter and draws no pointer into textures.
 Tested on an NVIDIA RTX 4070 only.
+
+ADDED: MediaFoundationRecorder can be made on a GpuDevice and then takes texture frames (NV12 or BGRA, H.264 or HEVC), with
+the hardware encoder of that adapter or not at all. Frames are placed one duration apart. Tested with Intel Quick Sync;
+NVIDIA's Media Foundation encoder does not activate on the test machine.
 
 ADDED: MediaFoundationTranscoder copies H.264, HEVC, AAC, MP3 and AC-3 into MP4 without decoding (OutputStream.Copy,
 TranscodeRequest.Remux), with trim from a key frame. Windows does not report subtitle streams, so they are not carried over,
@@ -22,4 +26,4 @@ TESTED on Windows 11: each format pair above, padded and bottom-up input, rate a
 microphone through the sample's convert command.
 
 NOT INCLUDED: rotation, cropping, mirroring, deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio,
-texture frames into the encoders, and use inside the recorder or the player. Speed was not compared.
+texture frames into the FFmpeg encoders or the transcoder, and use inside the player. Speed was not compared.

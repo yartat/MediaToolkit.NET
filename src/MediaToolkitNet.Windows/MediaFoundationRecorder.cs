@@ -45,6 +45,8 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 {
     private readonly List<StreamEntry> _streams = [];
     private readonly Stopwatch _elapsed = new();
+    private readonly GpuDevice? _device;
+    private ComPtr _manager;
 
     private ComPtr _writer;
     private bool _started;
@@ -57,6 +59,23 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     /// recording was never stopped. <c>.mp4</c>, <c>.m4v</c> and <c>.m4a</c> only.
     /// </param>
     public MediaFoundationRecorder(string outputPath, bool fragmented = false)
+        : this(outputPath, fragmented, null)
+    {
+    }
+
+    /// <summary>
+    /// Records on a Direct3D 11 device: video frames can be textures of that device, and they are encoded by the hardware
+    /// encoder of its adapter, or the video stream is refused.
+    /// </summary>
+    /// <param name="device">The device the texture frames are on. The recorder does not dispose it.</param>
+    /// <param name="outputPath">The file to write.</param>
+    /// <param name="fragmented">As in the other constructor.</param>
+    public MediaFoundationRecorder(GpuDevice device, string outputPath, bool fragmented = false)
+        : this(outputPath, fragmented, device ?? throw new ArgumentNullException(nameof(device)))
+    {
+    }
+
+    private MediaFoundationRecorder(string outputPath, bool fragmented, GpuDevice? device)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
 
@@ -67,12 +86,20 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         MfApi.Startup();
+        _device = device;
+        _manager = device is null ? default : MediaEngine.CreateDeviceManager(device.Device);
 
         void* attributes;
-        HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 2), "MFCreateAttributes");
+        HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 3), "MFCreateAttributes");
         try
         {
             Mf.SetUint32(attributes, WinGuids.EnableHardwareTransforms, 1);
+            if (device is not null)
+            {
+                HResult.ThrowIfFailed(
+                    Mf.SetUnknown(attributes, WinGuids.ReadWriteD3DManager, _manager.Pointer), "SetUnknown(D3D manager)");
+            }
+
             if (fragmented)
             {
                 HResult.ThrowIfFailed(
@@ -84,6 +111,11 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             HResult.ThrowIfFailed(
                 MfApi.MFCreateSinkWriterFromURL(outputPath, null, attributes, &writer), "MFCreateSinkWriterFromURL");
             _writer = new ComPtr(writer);
+        }
+        catch
+        {
+            _manager.Dispose();
+            throw;
         }
         finally
         {
@@ -112,6 +144,12 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         EnsureNotStarted();
         RefuseOptions(settings.Options);
 
+        if (_device is not null && settings.Format.PixelFormat is not (PixelFormat.Nv12 or PixelFormat.Bgra32))
+        {
+            throw new NotSupportedException(
+                $"A recorder on a device takes Nv12 or Bgra32, not {settings.Format.PixelFormat}.");
+        }
+
         var subtype = MediaFoundationFormatMap.ToEncoderSubtype(settings.Codec);
         if (subtype == Guid.Empty)
         {
@@ -134,6 +172,8 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         var bitrate = settings.BitrateBitsPerSecond > 0
             ? settings.BitrateBitsPerSecond
             : EstimateBitrate(settings.Format.Width, settings.Format.Height, frameRate);
+
+        var adapterEncoders = _device is null ? null : AdapterEncoders(_device, settings.Codec, subtype, settings.EncoderName);
 
         uint streamIndex;
         void* output;
@@ -183,8 +223,11 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             int hr;
             try
             {
+                // A writer with a device takes the adapter's encoder itself and does not look at a local registration, so
+                // there is none to set: which one it took is checked below.
                 hr = EncoderChoice.SetInputType(
-                    _writer.Pointer, streamIndex, input, parameters, subtype, settings.EncoderName, out var encoder);
+                    _writer.Pointer, streamIndex, input, parameters, subtype,
+                    _device is null ? settings.EncoderName : null, out var encoder);
                 VideoEncoder = encoder;
             }
             finally
@@ -202,6 +245,19 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
                     "no Media Foundation video encoder is registered on this system " +
                     "(MFTEnumEx returned an empty list). This is usually Windows N without the Media Feature Pack; " +
                     "use the FFmpeg backend to record video.");
+            }
+
+            var wrong = adapterEncoders is not null
+                && (HResult.Failed(hr) || VideoEncoder is null || !adapterEncoders.Contains(VideoEncoder)
+                    || (settings.EncoderName is { } asked && asked != VideoEncoder));
+            if (wrong)
+            {
+                var taken = VideoEncoder ?? "none";
+                VideoEncoder = null;
+                throw new MediaToolkitNetException(
+                    Backend,
+                    $"the encoder of {_device!.Adapter.Name} cannot be used; Media Foundation took {taken}",
+                    (uint)hr);
             }
 
             HResult.ThrowIfFailed(hr, "IMFSinkWriter::SetInputMediaType");
@@ -310,6 +366,34 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         return _streams.Count - 1;
     }
 
+    // The hardware encoders of the device's adapter, which are the only ones a device recorder accepts.
+    private static List<string> AdapterEncoders(GpuDevice device, MediaCodec codec, Guid subtype, string? wanted)
+    {
+        var names = new List<string>();
+        lock (MediaFoundationCodecs.Gate)
+        {
+            foreach (var entry in MediaFoundationCodecs.Enumerate(
+                MfApi.CategoryVideoEncoder, WinGuids.MediaTypeVideo, subtype, encoder: true, device.Adapter.Luid))
+            {
+                names.Add(entry.Name);
+                Com.Release((void*)entry.Activate);
+            }
+        }
+
+        if (names.Count == 0)
+        {
+            throw new NotSupportedException($"{device.Adapter.Name} has no hardware {codec} encoder.");
+        }
+
+        if (wanted is not null && !names.Contains(wanted))
+        {
+            throw new ArgumentException(
+                $"{wanted} is not a {codec} encoder of {device.Adapter.Name}; it has: {string.Join(", ", names.Distinct())}.");
+        }
+
+        return names;
+    }
+
     private static void RefuseOptions(IReadOnlyDictionary<string, string>? options)
     {
         if (options is { Count: > 0 })
@@ -338,14 +422,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     {
         var entry = Require(streamIndex, video: true);
         var format = entry.VideoFormat;
-        var given = frame.Format;
-        if (given.Width != format.Width || given.Height != format.Height || given.PixelFormat != format.PixelFormat)
-        {
-            throw new ArgumentException(
-                $"The frame is {given.Width}x{given.Height} {given.PixelFormat} and the stream takes " +
-                $"{format.Width}x{format.Height} {format.PixelFormat}.",
-                nameof(frame));
-        }
+        RequireFormat(format, frame.Format);
 
         var capacity = format.PixelFormat.FrameSize(format.Width, format.Height);
         if (capacity <= 0)
@@ -363,12 +440,103 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
                 written += frame.CopyPlaneTo(plane, destination[written..]);
             }
 
-            FinishSample(entry, buffer, written, entry.FrameDuration);
+            Mf.UnlockBuffer(buffer);
+            if (_device is null)
+            {
+                FinishSample(entry, buffer, written, entry.FrameDuration);
+                return;
+            }
+
+            // A writer with a device takes textures only, so the picture goes to the card first.
+            var initial = new SubresourceData(data, (uint)format.PixelFormat.MinimumStride(format.Width, 0));
+            ComPtr texture;
+            lock (_device.Gate)
+            {
+                texture = new ComPtr(CreateInput(_device, format, &initial));
+            }
+
+            using (texture)
+            {
+                WriteTexture(entry, texture.Pointer);
+            }        }
+        finally
+        {
+            Com.Release(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Writes a picture that is a texture of the recorder's device. The texture is copied on the card, so it may be written
+    /// again as soon as this returns. The frame is placed after the one before it, its timestamp not used.
+    /// </summary>
+    /// <param name="streamIndex">The video stream.</param>
+    /// <param name="frame">A frame of the stream's size and format.</param>
+    /// <exception cref="InvalidOperationException">The recorder was made without a device.</exception>
+    public void WriteVideo(int streamIndex, in GpuFrame frame)
+    {
+        var entry = Require(streamIndex, video: true);
+        if (_device is null)
+        {
+            throw new InvalidOperationException("This recorder takes no textures: make it with a GpuDevice.");
+        }
+
+        if (!ReferenceEquals(frame.Device, _device))
+        {
+            throw new ArgumentException("The frame is not on the recorder's device.", nameof(frame));
+        }
+
+        RequireFormat(entry.VideoFormat, frame.Format);
+        ComPtr texture;
+        lock (_device.Gate)
+        {
+            // ponytail: a texture per frame; IMFVideoSampleAllocatorEx if it shows in a profile.
+            texture = new ComPtr(CreateInput(_device, entry.VideoFormat, null));
+            using var context = ComRef<ID3D11DeviceContext>.Borrow(_device.Context);
+            context.Value.CopyResource(texture.Pointer, (void*)frame.Texture);
+        }
+
+        using (texture)
+        {
+            WriteTexture(entry, texture.Pointer);
+        }
+    }
+
+    private static void RequireFormat(VideoFormat format, VideoFormat given)
+    {
+        if (given.Width != format.Width || given.Height != format.Height || given.PixelFormat != format.PixelFormat)
+        {
+            throw new ArgumentException(
+                $"The frame is {given.Width}x{given.Height} {given.PixelFormat} and the stream takes " +
+                $"{format.Width}x{format.Height} {format.PixelFormat}.",
+                "frame");
+        }
+    }
+
+    // A default texture, bound as shader resource (0x8) and render target (0x20), which is what encoders read.
+    private static void* CreateInput(GpuDevice device, VideoFormat format, SubresourceData* initial) =>
+        device.CreateTexture(format.Width, format.Height, GpuLayout.DxgiFormat(format.PixelFormat), 0, 0x28, 0, initial);
+
+    private void WriteTexture(StreamEntry entry, void* texture)
+    {
+        var iid = typeof(ID3D11Texture2D).GUID;
+        void* buffer;
+        HResult.ThrowIfFailed(MfApi.MFCreateDXGISurfaceBuffer(&iid, texture, 0, 0, &buffer), "MFCreateDXGISurfaceBuffer");
+        try
+        {
+            FinishSample(entry, buffer, GpuLayout.Size(entry.VideoFormat), entry.FrameDuration);
         }
         finally
         {
             Com.Release(buffer);
         }
+    }
+
+    // D3D11_SUBRESOURCE_DATA.
+    private readonly struct SubresourceData(void* data, uint pitch)
+    {
+        public readonly void* Data = data;
+        public readonly uint Pitch = pitch;
+        public readonly uint SlicePitch;
     }
 
     /// <inheritdoc />
@@ -395,6 +563,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         try
         {
             payload.CopyTo(new Span<byte>(data, (int)maxLength));
+            Mf.UnlockBuffer(buffer);
             FinishSample(entry, buffer, payload.Length, frame.Duration);
         }
         finally
@@ -405,7 +574,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 
     /// <summary>
     /// Allocates a Media Foundation buffer and leaves it locked so the caller can
-    /// fill it. The lock is released by <see cref="FinishSample"/>.
+    /// fill it; the caller unlocks it before <see cref="FinishSample"/>.
     /// </summary>
     private static void* CreateBuffer(int capacity, out byte* data, out uint maxLength)
     {
@@ -422,10 +591,9 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         return buffer;
     }
 
-    /// <summary>Unlocks the buffer, wraps it in a sample and hands it to the sink writer.</summary>
+    /// <summary>Wraps an unlocked buffer in a sample and hands it to the sink writer.</summary>
     private void FinishSample(StreamEntry entry, void* buffer, int written, TimeSpan duration)
     {
-        Mf.UnlockBuffer(buffer);
         HResult.ThrowIfFailed(Mf.SetCurrentLength(buffer, (uint)written), "IMFMediaBuffer::SetCurrentLength");
 
         void* sample;
@@ -538,6 +706,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         _writer.Dispose();
+        _manager.Dispose();
     }
 
     private sealed class StreamEntry(uint streamIndex, bool isVideo)

@@ -66,6 +66,7 @@ static int Usage()
     Console.Write(DesktopCommand.Usage);
     Console.Write(DesktopCommand.WindowUsage);
     Console.Write(GpuConvertCommand.Usage);
+    Console.Write(GpuRecordCommand.Usage);
     Console.Write(ShellCommand.Usage);
     Console.Write(ProcessAudioCommand.Usage);
     return 1;
@@ -91,6 +92,7 @@ static int Run(string[] args)
             "convert" => Convert(Seconds(args, 1, 3)),
             "desktop" => DesktopCommand.Run(args),
             "gpu-convert" => GpuConvertCommand.Run(args),
+            "gpu-record" => GpuRecordCommand.Run(args),
             "tags" => ShellCommand.Tags(args),
             "thumbnail" => ShellCommand.Thumbnail(args),
             "image" => ShellCommand.Image(args),

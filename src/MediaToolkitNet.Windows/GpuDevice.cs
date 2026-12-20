@@ -135,12 +135,12 @@ public sealed unsafe class GpuDevice : IDisposable
         }
     }
 
-    internal void* CreateTexture(int width, int height, uint format, uint usage, uint bind, uint cpuAccess)
+    internal void* CreateTexture(int width, int height, uint format, uint usage, uint bind, uint cpuAccess, void* initialData = null)
     {
         var description = stackalloc uint[11] { (uint)width, (uint)height, 1, 1, format, 1, 0, usage, bind, cpuAccess, 0 };
         using var device = ComRef<ID3D11Device>.Borrow(Device);
         void* texture;
-        HResult.ThrowIfFailed(device.Value.CreateTexture2D(description, null, &texture), $"ID3D11Device::CreateTexture2D({width}x{height})");
+        HResult.ThrowIfFailed(device.Value.CreateTexture2D(description, initialData, &texture), $"ID3D11Device::CreateTexture2D({width}x{height})");
         return texture;
     }
 

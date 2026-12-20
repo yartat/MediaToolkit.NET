@@ -872,6 +872,21 @@ screen.Start();
 A window that changes size changes the frame's format, so make a new converter then. `DesktopCapture` draws the pointer in
 memory only and refuses textures with `captureCursor`.
 
+A recorder made on the device takes the textures, so the picture is captured, scaled and encoded on the card:
+
+```csharp
+using var recorder = new MediaFoundationRecorder(device, "screen.mp4");
+var video = recorder.AddVideoStream(new VideoEncodingSettings(
+    new VideoFormat(1280, 720, PixelFormat.Nv12, screen.Format.FrameRate), MediaCodec.H264));
+recorder.Start();
+screen.TextureCaptured += (in GpuFrame frame) =>
+    scale.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(video, in made));
+```
+
+It uses the hardware encoder of the device's adapter or refuses the stream: Intel Quick Sync worked here, NVIDIA's Media
+Foundation encoder does not activate on this machine. Frames are NV12 or BGRA and are placed one frame duration apart, so a
+still screen, which sends few frames, gives a file shorter than the time recorded. `gpu-record` in the sample.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp

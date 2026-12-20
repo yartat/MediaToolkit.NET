@@ -63,6 +63,38 @@ The captures hand out `GpuFrame`, so a picture reaches the converter without bei
 - `GraphicsCapture` on a device of an adapter without the monitor (the 4070) works, Windows moving the picture:
   tried, the colours exact.
 
+## Stage 3
+
+`MediaFoundationRecorder` takes `GpuFrame`, so capture, conversion and encoding stay on the graphics card.
+
+### Approaches
+
+1. **The Media Foundation recorder** (chosen): the encoder of the device's adapter, here Intel Quick Sync.
+2. The same and NVENC through FFmpeg: a copy-free path on the 4070 too, for much more work (FFmpeg hardware frames,
+   new struct offsets for three series, a link between two packages).
+3. First find why NVIDIA's transform does not activate.
+
+### Shape
+
+- `new MediaFoundationRecorder(GpuDevice device, string outputPath, bool fragmented = false)`. The device is not
+  disposed by the recorder.
+- `WriteVideo(int streamIndex, in GpuFrame frame)`: the frame is on the recorder's device and has the stream's size and
+  format (NV12 or BGRA), else it is refused. The recorder copies it on the card, the frame being borrowed and the encoder
+  asynchronous.
+- H.264 and HEVC. Sound and the other settings stay as they are; so does `WriteVideo` from memory.
+- An adapter whose encoder cannot take the textures (the 4070 here) is refused with an error that names it. The writer
+  must not fall back to another encoder without a word.
+- The transcoder's `direct3D` path is not touched.
+
+### Calls made here
+
+- Frames are placed as memory frames are: one frame duration after another, the frame's own timestamp not used.
+- NVIDIA's transform failed to activate with `0x8000FFFF`, with and without the adapter filter, in a process running on
+  Intel. Whether it activates in a process Windows runs on the 4070 is checked by hand and changes nothing in this shape:
+  if it does, the same code takes a 4070 device there.
+- Media Foundation on Direct3D 11 has crashed here inside Intel's library (see the transcoder's notes). The tests are
+  gated by `MEDIATOOLKITNET_GPU_TESTS=1` and run once at a time.
+
 ## This machine
 
 The display hangs on the Intel adapter; the RTX 4070 has no output (Optimus). Desktop duplication therefore stays on

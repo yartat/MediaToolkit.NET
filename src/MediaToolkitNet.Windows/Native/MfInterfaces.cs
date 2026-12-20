@@ -88,7 +88,7 @@ internal unsafe partial interface IMFAttributes
     int SetString();
 
     [PreserveSig]
-    int SetBlob();
+    int SetBlob(Guid* key, byte* data, uint size);
 
     [PreserveSig]
     int SetUnknown(Guid* key, void* value);
