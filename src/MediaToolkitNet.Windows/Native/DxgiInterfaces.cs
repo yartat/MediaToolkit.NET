@@ -369,7 +369,8 @@ internal unsafe partial interface ID3D11DeviceContext : ID3D11DeviceChild
     void RSSetScissorRects();
 
     [PreserveSig]
-    void CopySubresourceRegion();
+    void CopySubresourceRegion(
+        void* destination, uint destinationSubresource, uint x, uint y, uint z, void* source, uint sourceSubresource, uint* box);
 
     [PreserveSig]
     void CopyResource(void* destination, void* source);

@@ -51,11 +51,19 @@ public sealed unsafe class GpuDevice : IDisposable
         void* device = null;
         void* context = null;
         int level;
-        HResult.ThrowIfFailed(
-            Dxgi.D3D11CreateDevice(
-                found.Pointer, Dxgi.DriverTypeUnknown, 0, Dxgi.CreateDeviceBgraSupport | Dxgi.CreateDeviceVideoSupport,
-                null, 0, Dxgi.SdkVersion, &device, &level, &context),
-            $"D3D11CreateDevice on {adapter.Name}");
+        var hr = Dxgi.D3D11CreateDevice(
+            found.Pointer, Dxgi.DriverTypeUnknown, 0, Dxgi.CreateDeviceBgraSupport | Dxgi.CreateDeviceVideoSupport,
+            null, 0, Dxgi.SdkVersion, &device, &level, &context);
+
+        // An adapter with no video support (the software one) still holds textures; only a converter is refused on it.
+        if (HResult.Failed(hr))
+        {
+            hr = Dxgi.D3D11CreateDevice(
+                found.Pointer, Dxgi.DriverTypeUnknown, 0, Dxgi.CreateDeviceBgraSupport,
+                null, 0, Dxgi.SdkVersion, &device, &level, &context);
+        }
+
+        HResult.ThrowIfFailed(hr, $"D3D11CreateDevice on {adapter.Name}");
         _device = new ComPtr(device);
         _context = new ComPtr(context);
 
@@ -210,7 +218,7 @@ public sealed unsafe class GpuDevice : IDisposable
     }
 
     // DXGI_ADAPTER_DESC1: the name is 128 wide characters, then the ids; the sizes start at 272 and the LUID is at 296.
-    private static GpuAdapter Describe(IDXGIAdapter1 adapter)
+    internal static GpuAdapter Describe(IDXGIAdapter1 adapter)
     {
         var description = stackalloc byte[312];
         HResult.ThrowIfFailed(adapter.GetDesc1(description), "IDXGIAdapter1::GetDesc1");

@@ -59,6 +59,17 @@ public class GpuFrameTests
         adapters.Select(a => a.Luid).Should().OnlyHaveUniqueItems();
     }
 
+    [WindowsFact]
+    public void ADeviceIsMadeOnEveryAdapter()
+    {
+        foreach (var adapter in GpuDevice.GetAdapters())
+        {
+            var make = () => new GpuDevice(adapter).Dispose();
+
+            make.Should().NotThrow(adapter.Name);
+        }
+    }
+
     [NvidiaFact]
     public void ADeviceIsMadeOnTheChosenAdapter()
     {

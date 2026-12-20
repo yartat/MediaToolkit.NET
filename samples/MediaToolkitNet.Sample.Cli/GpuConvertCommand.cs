@@ -51,29 +51,34 @@ internal static class GpuConvertCommand
         }
 
         using var device = new GpuDevice(adapter);
-        using var capture = new DesktopCapture();
+        using var capture = GraphicsCapture.ForMonitor(device);
         var output = new VideoFormat(1280, 720, PixelFormat.Nv12, capture.Format.FrameRate);
         D3D11VideoConverter? converter = null;
         var frames = 0;
         var luma = 0L;
         var spent = new Stopwatch();
 
-        capture.FrameCaptured += (in VideoFrame frame) =>
+        capture.TextureCaptured += (in GpuFrame frame) =>
         {
             converter ??= new D3D11VideoConverter(device, frame.Format, output);
             spent.Start();
-            converter.Convert(frame, (in GpuFrame made) => made.CopyTo((in VideoFrame read) =>
+            converter.Convert(in frame, (in GpuFrame made) =>
             {
-                var plane = read.GetPlane(0);
-                var sum = 0L;
-                foreach (var value in plane)
-                {
-                    sum += value;
-                }
+                spent.Stop();
 
-                luma = sum / plane.Length;
-            }));
-            spent.Stop();
+                // Read back only for the number printed below.
+                made.CopyTo((in VideoFrame read) =>
+                {
+                    var plane = read.GetPlane(0);
+                    var sum = 0L;
+                    foreach (var value in plane)
+                    {
+                        sum += value;
+                    }
+
+                    luma = sum / plane.Length;
+                });
+            });
             frames++;
         };
 
@@ -85,8 +90,8 @@ internal static class GpuConvertCommand
         Console.WriteLine(
             frames == 0
                 ? "the screen sent no frame"
-                : $"{frames} frames to {output} on {adapter.Name}, {spent.Elapsed.TotalMilliseconds / frames:F1} ms a frame "
-                    + $"with upload and read back, last mean luma {luma}");
+                : $"{frames} frames to {output} on {adapter.Name}, {spent.Elapsed.TotalMilliseconds / frames:F1} ms a frame to issue "
+                    + $"the conversion, last mean luma {luma}");
         return 0;
     }
 }

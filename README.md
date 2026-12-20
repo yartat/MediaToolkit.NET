@@ -860,6 +860,18 @@ capture.FrameCaptured += (in VideoFrame frame) =>
 Input is BGRA, NV12 or YUY2, output BGRA or NV12; a picture taller than 576 lines is BT.709, others BT.601. Choose the
 adapter by what it is: on a laptop with two the order is not fixed. `gpu-convert` in the sample.
 
+`GraphicsCapture` and `DesktopCapture` hand out such frames too (`TextureCaptured`, `TryGrabTexture`), on their `Device`,
+so a picture reaches the converter without being read back:
+
+```csharp
+using var screen = GraphicsCapture.ForMonitor(device);   // any adapter; DesktopCapture only the monitor's own
+screen.TextureCaptured += (in GpuFrame frame) => scale.Convert(in frame, Handle);
+screen.Start();
+```
+
+A window that changes size changes the frame's format, so make a new converter then. `DesktopCapture` draws the pointer in
+memory only and refuses textures with `captureCursor`.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp
