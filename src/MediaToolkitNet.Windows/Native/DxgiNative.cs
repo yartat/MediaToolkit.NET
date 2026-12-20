@@ -36,6 +36,30 @@ public static unsafe partial class Dxgi
     /// <summary><c>DXGI_FORMAT_B8G8R8A8_UNORM</c>.</summary>
     public const uint FormatB8G8R8A8 = 87;
 
+    /// <summary><c>DXGI_FORMAT_NV12</c>.</summary>
+    public const uint FormatNv12 = 103;
+
+    /// <summary><c>DXGI_FORMAT_YUY2</c>.</summary>
+    public const uint FormatYuy2 = 107;
+
+    /// <summary><c>D3D11_USAGE_DEFAULT</c>.</summary>
+    public const uint UsageDefault = 0;
+
+    /// <summary><c>D3D11_BIND_RENDER_TARGET</c>.</summary>
+    public const uint BindRenderTarget = 0x20;
+
+    /// <summary><c>D3D11_CPU_ACCESS_WRITE</c>.</summary>
+    public const uint CpuAccessWrite = 0x10000;
+
+    /// <summary><c>D3D11_MAP_WRITE</c>.</summary>
+    public const uint MapWrite = 2;
+
+    /// <summary><c>D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT</c>.</summary>
+    public const uint VideoFormatInput = 1;
+
+    /// <summary><c>D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT</c>.</summary>
+    public const uint VideoFormatOutput = 2;
+
     /// <summary><c>D3D11_USAGE_STAGING</c>.</summary>
     public const uint UsageStaging = 3;
 
@@ -47,6 +71,9 @@ public static unsafe partial class Dxgi
 
     /// <summary><c>D3D11_CREATE_DEVICE_BGRA_SUPPORT</c>.</summary>
     public const uint CreateDeviceBgraSupport = 0x20;
+
+    /// <summary><c>D3D11_CREATE_DEVICE_VIDEO_SUPPORT</c>.</summary>
+    public const uint CreateDeviceVideoSupport = 0x800;
 
     /// <summary><c>D3D11_SDK_VERSION</c>.</summary>
     public const uint SdkVersion = 7;

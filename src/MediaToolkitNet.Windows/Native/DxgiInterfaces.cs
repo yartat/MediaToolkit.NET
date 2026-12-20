@@ -86,7 +86,7 @@ internal unsafe partial interface IDXGIAdapter : IDXGIObject
 internal unsafe partial interface IDXGIAdapter1 : IDXGIAdapter
 {
     [PreserveSig]
-    int GetDesc1();
+    int GetDesc1(byte* description);
 }
 
 [GeneratedComInterface]

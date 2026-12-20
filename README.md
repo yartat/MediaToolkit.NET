@@ -845,6 +845,21 @@ microphone.FrameCaptured += (in AudioFrame frame) => audio.Convert(frame, Send);
 Video formats are NV12, YUY2, I420, BGR24 and BGRA, and UYVY as input only; audio is interleaved U8, S16, S32 and F32.
 Camera frames in MJPEG are not taken. `convert` in the sample.
 
+**Converting on the graphics card.** `D3D11VideoConverter` does the same with the video processor of Direct3D 11 and leaves
+the result in a texture (`GpuFrame`), which `CopyTo` reads back and another converter on the same `GpuDevice` takes as it is:
+
+```csharp
+var nvidia = GpuDevice.GetAdapters().First(a => a.VendorId == 0x10DE);
+using var device = new GpuDevice(nvidia);
+using var scale = new D3D11VideoConverter(
+    device, capture.Format, new VideoFormat(1280, 720, PixelFormat.Nv12, capture.Format.FrameRate));
+capture.FrameCaptured += (in VideoFrame frame) =>
+    scale.Convert(frame, (in GpuFrame made) => made.CopyTo((in VideoFrame small) => Show(small)));
+```
+
+Input is BGRA, NV12 or YUY2, output BGRA or NV12; a picture taller than 576 lines is BT.709, others BT.601. Choose the
+adapter by what it is: on a laptop with two the order is not fixed. `gpu-convert` in the sample.
+
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
 ```csharp
