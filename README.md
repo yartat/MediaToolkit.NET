@@ -860,6 +860,17 @@ capture.FrameCaptured += (in VideoFrame frame) =>
 Input is BGRA, NV12 or YUY2, output BGRA or NV12; a picture taller than 576 lines is BT.709, others BT.601. Choose the
 adapter by what it is: on a laptop with two the order is not fixed. `gpu-convert` in the sample.
 
+The same pass can cut out a part of the picture, turn it and mirror it, and these may change between frames:
+
+```csharp
+scale.Crop = new Rectangle(100, 50, 800, 600);   // input pixels, before the turn
+scale.Rotation = VideoRotation.Rotate90;         // clockwise
+scale.MirrorHorizontal = true;                   // of what is seen
+```
+
+The output keeps the size the converter was made with, so for a quarter turn give it width and height exchanged. A turn or
+mirror the driver lacks is refused. Intel and NVIDIA cards were tried.
+
 `GraphicsCapture` and `DesktopCapture` hand out such frames too (`TextureCaptured`, `TryGrabTexture`), on their `Device`,
 so a picture reaches the converter without being read back:
 

@@ -52,6 +52,10 @@ internal unsafe partial interface ID3D11VideoProcessorEnumerator : ID3D11DeviceC
 
     [PreserveSig]
     int CheckVideoProcessorFormat(uint format, uint* support);
+
+    // D3D11_VIDEO_PROCESSOR_CAPS: nine UINT, the feature caps second.
+    [PreserveSig]
+    int GetVideoProcessorCaps(uint* caps);
 }
 
 [GeneratedComInterface]
@@ -129,7 +133,7 @@ internal unsafe partial interface ID3D11VideoContext : ID3D11DeviceChild
     void VideoProcessorSetStreamOutputRate();
 
     [PreserveSig]
-    void VideoProcessorSetStreamSourceRect();
+    void VideoProcessorSetStreamSourceRect(void* processor, uint stream, int enable, int* rectangle);
 
     [PreserveSig]
     void VideoProcessorSetStreamDestRect();
@@ -199,4 +203,76 @@ internal unsafe partial interface ID3D11VideoContext : ID3D11DeviceChild
 
     [PreserveSig]
     int VideoProcessorBlt(void* processor, void* outputView, uint outputFrame, uint streamCount, byte* streams);
+
+    [PreserveSig]
+    void NegotiateCryptoSessionKeyExchange();
+
+    [PreserveSig]
+    void EncryptionBlt();
+
+    [PreserveSig]
+    void DecryptionBlt();
+
+    [PreserveSig]
+    void StartSessionKeyRefresh();
+
+    [PreserveSig]
+    void FinishSessionKeyRefresh();
+
+    [PreserveSig]
+    void GetEncryptionBltKey();
+
+    [PreserveSig]
+    void NegotiateAuthenticatedChannelKeyExchange();
+
+    [PreserveSig]
+    void QueryAuthenticatedChannel();
+
+    [PreserveSig]
+    void ConfigureAuthenticatedChannel();
+
+    [PreserveSig]
+    void VideoProcessorSetStreamRotation(void* processor, uint stream, int enable, uint rotation);
+
+    [PreserveSig]
+    void VideoProcessorGetStreamRotation();
+}
+
+[GeneratedComInterface]
+[Guid("a7f026da-a5f8-4487-a564-15e34357651e")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface ID3D11VideoContext1 : ID3D11VideoContext
+{
+    [PreserveSig]
+    void SubmitDecoderBuffers1();
+
+    [PreserveSig]
+    void GetDataForNewHardwareKey();
+
+    [PreserveSig]
+    void CheckCryptoSessionStatus();
+
+    [PreserveSig]
+    void DecoderEnableDownsampling();
+
+    [PreserveSig]
+    void DecoderUpdateDownsampling();
+
+    [PreserveSig]
+    void VideoProcessorSetOutputColorSpace1();
+
+    [PreserveSig]
+    void VideoProcessorSetOutputShaderUsage();
+
+    [PreserveSig]
+    void VideoProcessorGetOutputColorSpace1();
+
+    [PreserveSig]
+    void VideoProcessorGetOutputShaderUsage();
+
+    [PreserveSig]
+    void VideoProcessorSetStreamColorSpace1();
+
+    [PreserveSig]
+    void VideoProcessorSetStreamMirror(void* processor, uint stream, int enable, int horizontal, int vertical);
 }

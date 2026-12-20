@@ -5,7 +5,8 @@ YUY2, I420, BGR24, BGRA; UYVY as input; the picture is stretched, the frame rate
 the sample format, rate and channel count of an AudioFrame (interleaved U8, S16, S32, F32).
 
 ADDED: GpuDevice, GpuFrame and D3D11VideoConverter change the size and format of frames on a chosen graphics card and keep
-the result in a texture (BGRA, NV12, YUY2 in; BGRA, NV12 out).
+the result in a texture (BGRA, NV12, YUY2 in; BGRA, NV12 out). The converter also crops, turns by quarters and mirrors
+(Crop, Rotation, MirrorHorizontal, MirrorVertical), tried on Intel and NVIDIA.
 
 ADDED: GraphicsCapture and DesktopCapture hand out texture frames (TextureCaptured, TryGrabTexture), on a given device or
 their own. DesktopCapture takes only the monitor's adapter and draws no pointer into textures.
@@ -25,5 +26,5 @@ The other packages have no changes and are released under the same version.
 TESTED on Windows 11: each format pair above, padded and bottom-up input, rate and channel conversion, and a camera and a
 microphone through the sample's convert command.
 
-NOT INCLUDED: rotation, cropping, mirroring, deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio,
+NOT INCLUDED: deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio,
 texture frames into the FFmpeg encoders or the transcoder, and use inside the player. Speed was not compared.

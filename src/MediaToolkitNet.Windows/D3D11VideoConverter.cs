@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Drawing;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
@@ -31,6 +32,10 @@ public sealed unsafe class D3D11VideoConverter : IDisposable
     private readonly GpuDevice _device;
     private readonly VideoFormat _input;
     private readonly VideoFormat _output;
+    private Rectangle? _crop;
+    private VideoRotation _rotation;
+    private bool _mirrorHorizontal;
+    private bool _mirrorVertical;
     private ComRef<ID3D11VideoDevice> _videoDevice;
     private ComRef<ID3D11VideoContext> _videoContext;
     private ComPtr _enumerator;
@@ -80,6 +85,92 @@ public sealed unsafe class D3D11VideoConverter : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// The part of the input that is used, in input pixels, before any turn; null for all of it. It takes effect with the
+    /// next <c>Convert</c>.
+    /// </summary>
+    /// <exception cref="ArgumentException">
+    /// A rectangle that is empty or not inside the input, or one that splits a chroma sample: X and width are even for NV12
+    /// and YUY2 input, Y and height for NV12.
+    /// </exception>
+    public Rectangle? Crop
+    {
+        get => _crop;
+        set
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var area = value ?? default;
+            if (value is not null
+                && (area.X < 0 || area.Y < 0 || area.Width <= 0 || area.Height <= 0
+                    || area.Width > _input.Width - area.X || area.Height > _input.Height - area.Y
+                    || (_input.PixelFormat != PixelFormat.Bgra32 && (area.X % 2 != 0 || area.Width % 2 != 0))
+                    || (_input.PixelFormat == PixelFormat.Nv12 && (area.Y % 2 != 0 || area.Height % 2 != 0))))
+            {
+                throw new ArgumentException($"{area} cannot be cut out of {_input}.", nameof(value));
+            }
+
+            // RECT is left, top, right, bottom.
+            var rectangle = stackalloc int[4] { area.Left, area.Top, area.Right, area.Bottom };
+            lock (_device.Gate)
+            {
+                _ = _device.Device;
+                _videoContext.Value.VideoProcessorSetStreamSourceRect(
+                    _processor.Pointer, 0, value is null ? 0 : 1, rectangle);
+            }
+
+            _crop = value;
+        }
+    }
+
+    /// <summary>
+    /// The turn of the picture, after the crop. The output keeps its size: for a quarter turn make the converter with width
+    /// and height exchanged, or the picture is stretched.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The driver of the adapter does not turn pictures.</exception>
+    public VideoRotation Rotation
+    {
+        get => _rotation;
+        set
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)value, (uint)VideoRotation.Rotate270, nameof(value));
+            lock (_device.Gate)
+            {
+                _ = _device.Device;
+                if (value != VideoRotation.None)
+                {
+                    RequireFeature(FeatureRotation, "turn");
+                }
+
+                // D3D11_VIDEO_PROCESSOR_ROTATION has the same numbers.
+                _videoContext.Value.VideoProcessorSetStreamRotation(
+                    _processor.Pointer, 0, value == VideoRotation.None ? 0 : 1, (uint)value);
+                if (_mirrorHorizontal || _mirrorVertical)
+                {
+                    ApplyMirror(_mirrorHorizontal, _mirrorVertical, value);
+                }
+            }
+
+            _rotation = value;
+        }
+    }
+
+    /// <summary>Flips what is seen left to right, after the crop and the turn.</summary>
+    /// <exception cref="NotSupportedException">The driver of the adapter does not mirror pictures.</exception>
+    public bool MirrorHorizontal
+    {
+        get => _mirrorHorizontal;
+        set => Mirror(value, _mirrorVertical);
+    }
+
+    /// <summary>Flips what is seen top to bottom, after the crop and the turn.</summary>
+    /// <exception cref="NotSupportedException">The driver of the adapter does not mirror pictures.</exception>
+    public bool MirrorVertical
+    {
+        get => _mirrorVertical;
+        set => Mirror(_mirrorHorizontal, value);
     }
 
     /// <summary>Uploads one frame, converts it and hands the result to <paramref name="handler"/>.</summary>
@@ -244,6 +335,63 @@ public sealed unsafe class D3D11VideoConverter : IDisposable
         {
             throw new ArgumentException($"The video processor of {_device.Adapter.Name} does not {verb} {format}.");
         }
+    }
+
+    // D3D11_VIDEO_PROCESSOR_FEATURE_CAPS.
+    private const uint FeatureRotation = 0x40;
+    private const uint FeatureMirror = 0x200;
+
+    private void RequireFeature(uint feature, string verb)
+    {
+        var caps = stackalloc uint[9];
+        using var enumerator = ComRef<ID3D11VideoProcessorEnumerator>.Borrow(_enumerator.Pointer);
+        Check(enumerator.Value.GetVideoProcessorCaps(caps), "GetVideoProcessorCaps");
+        if ((caps[1] & feature) == 0)
+        {
+            throw new NotSupportedException($"The video processor of {_device.Adapter.Name} does not {verb} pictures.");
+        }
+    }
+
+    private void Mirror(bool horizontal, bool vertical)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_device.Gate)
+        {
+            _ = _device.Device;
+
+            // A mirror never switched on needs nothing from the driver.
+            if (horizontal || vertical || _mirrorHorizontal || _mirrorVertical)
+            {
+                if (horizontal || vertical)
+                {
+                    RequireFeature(FeatureMirror, "mirror");
+                }
+
+                ApplyMirror(horizontal, vertical, _rotation);
+            }
+
+            (_mirrorHorizontal, _mirrorVertical) = (horizontal, vertical);
+        }
+    }
+
+    // Direct3D mirrors after the turn. NVIDIA's driver (seen on an RTX 4070) mirrors before it, so for a quarter turn the
+    // two flips change places there. Call under the device's gate.
+    private void ApplyMirror(bool horizontal, bool vertical, VideoRotation rotation)
+    {
+        if (HResult.Failed(Com.QueryInterface(_videoContext.Pointer, typeof(ID3D11VideoContext1).GUID, out var newer)))
+        {
+            throw new NotSupportedException("This system has no ID3D11VideoContext1, so pictures cannot be mirrored.");
+        }
+
+        var enable = horizontal || vertical;
+        if (_device.Adapter.VendorId == 0x10DE && rotation is VideoRotation.Rotate90 or VideoRotation.Rotate270)
+        {
+            (horizontal, vertical) = (vertical, horizontal);
+        }
+
+        using var context = ComRef<ID3D11VideoContext1>.Adopt(newer);
+        context.Value.VideoProcessorSetStreamMirror(
+            _processor.Pointer, 0, enable ? 1 : 0, horizontal ? 1 : 0, vertical ? 1 : 0);
     }
 
     private void* CreateInputView(void* texture)

@@ -71,7 +71,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Scaling and colour conversion (Video Processor MFT) | NV12, BGRA and others, resizing | yes | `MediaFoundationVideoConverter` for the caller's frames (NV12, YUY2, I420, BGR24, BGRA; UYVY as input), and inside the transcoder. In memory, not on the graphics card |
 | Scaling and colour conversion on the graphics card (D3D11 video processor) | Frames that stay in textures | partial | `D3D11VideoConverter` with `GpuDevice` and `GpuFrame`: BGRA, NV12 or YUY2 to BGRA or NV12, on a chosen adapter. `MediaFoundationRecorder` on a `GpuDevice` takes them; the transcoder and FFmpeg do not |
 | Frame rate conversion | Change the frame rate | partial | transcoder only |
-| Rotation, cropping, mirroring | Video processor functions | no | |
+| Rotation, cropping, mirroring | Video processor functions | yes | `D3D11VideoConverter`: `Crop`, `Rotation` by quarters, mirrors; frames on the card only |
 | Deinterlacing | Remove interlacing | no | neither controlled nor checked |
 | HDR to SDR tone mapping | Range conversion | no | |
 | Resampling and channel mapping (Resampler DSP) | PCM conversion | yes | `MediaFoundationAudioConverter` (U8, S16, S32, F32 interleaved; no F64 or planar), and the transcoder and `AUTOCONVERTPCM` |
