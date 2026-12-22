@@ -52,7 +52,7 @@ static int Usage()
                                        (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -1290,6 +1290,29 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
     for (var i = 0; i < player.AudioTracks.Count; i++)
     {
         Console.WriteLine($"audio track {i}: {player.AudioTracks[i].Language ?? "no language"}{(i == player.AudioTrack ? " (playing)" : string.Empty)}");
+    }
+
+    player.SubtitlesChanged += (_, shown) =>
+    {
+        foreach (var subtitle in shown)
+        {
+            Console.WriteLine($"subtitle at {subtitle.Start.TotalSeconds:0.00} s: {subtitle.Text}");
+        }
+    };
+    if (Option("--subtitles") is { } file)
+    {
+        player.SubtitleTrack = player.AddSubtitles(file);
+    }
+
+    if (Option("--subtitle-track") is { } chosen)
+    {
+        player.SubtitleTrack = int.Parse(chosen, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    for (var i = 0; i < player.SubtitleTracks.Count; i++)
+    {
+        var text = player.SubtitleTracks[i];
+        Console.WriteLine($"subtitle track {i}: {text.Language ?? "no language"}{(text.Embedded ? ", in the media" : string.Empty)}{(i == player.SubtitleTrack ? " (shown)" : string.Empty)}");
     }
 
     player.Play();

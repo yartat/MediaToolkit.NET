@@ -29,6 +29,13 @@ public sealed class MediaPlayerFactAttribute : FactAttribute
             : null;
 }
 
+/// <summary>A theory with the needs of <see cref="MediaPlayerFactAttribute"/>.</summary>
+public sealed class MediaPlayerTheoryAttribute : TheoryAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="MediaPlayerTheoryAttribute"/> class.</summary>
+    public MediaPlayerTheoryAttribute() => Skip = new MediaPlayerFactAttribute().Skip;
+}
+
 /// <summary>A media player fact that also needs FFmpeg, whose prober reads back what was written.</summary>
 public sealed class MediaPlayerAndFFmpegFactAttribute : FactAttribute
 {

@@ -38,7 +38,7 @@ public sealed record MediaFoundationAudioTrack(string? Language);
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
+public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
 {
     private const string BackendName = "windows";
     private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(20);
@@ -483,6 +483,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         _media = ComRef<IMFMediaEngineEx>.Borrow(engine).Value;
 
         InsertAudioTap();
+        OpenTimedText();
     }
 
     // The engine gives no sound out, so an effect of our own stands in its audio path and looks at what passes. It is
@@ -740,6 +741,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         _stopPump?.Dispose();
         _stopPump = null;
 
+        CloseTimedText();
+
         if (_media is { } media)
         {
             media.Shutdown();
@@ -747,6 +750,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             ((ComObject)(object)media).FinalRelease(); // the wrapper's own reference, now rather than when it is collected
             _engine.Dispose();
         }
+
+        ReleaseTimedTextNotify();
 
         if (_notify is not null)
         {

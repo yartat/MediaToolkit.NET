@@ -90,7 +90,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Video into a window (EVR, swap chain) | Windows draws the picture | no | the player has no window output; DirectShow `RenderFile` opens its own window |
 | Decoded audio from the player | PCM for processing | yes | `AudioFrameDecoded` of `MediaFoundationPlayer`: F32 or S16, before the volume, ahead of being heard |
 | Rate, track and output device choice, loop | Media Engine controls | yes | `PlaybackRate`, `AudioTrack`, `OutputDevice`, `Loop`; audio tracks only, forward rates only; a second output device was never tried |
-| Subtitles (`IMFTimedText`) | Text tracks | no | |
+| Subtitles (`IMFTimedText`) | Text tracks | partial | `SubtitleTracks`, `AddSubtitles` (SubRip, WebVTT, TTML), `SubtitleTrack`, `SubtitlesChanged` with the text; tracks inside MKV, not MP4; no styles or positions, nothing drawn |
 | Media Session, MFPlay, WinRT `MediaPlayer` | Other Windows players | no | the Media Engine was chosen |
 | System media transport controls (SMTC) | Media keys and the volume flyout | no | |
 | Casting (Miracast, `Windows.Media.Casting`, DLNA) | Playback on other devices | no | |

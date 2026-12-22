@@ -794,6 +794,19 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Subtitles of the Media Foundation player.** `SubtitleTracks` lists the text tracks, `AddSubtitles` adds a SubRip, WebVTT or
+TTML file, `SubtitleTrack` chooses one (none is shown until then) and `SubtitlesChanged` gives the text that should be on the
+screen, an empty list when it should be cleared. Nothing is drawn into the picture. Tracks inside an MKV file are listed;
+those inside an MP4 file are not. A TTML file adds a track for each language in it beside the one added, and the position
+returned is the one with the text.
+
+```csharp
+player.SubtitlesChanged += (_, shown) => Show(string.Join("\n", shown.Select(s => s.Text)));
+player.Open("movie.mp4");
+player.SubtitleTrack = player.AddSubtitles("movie.srt", language: "en");
+player.Play();
+```
+
 **Picture files** are read and written by the Windows Imaging Component:
 
 ```csharp
