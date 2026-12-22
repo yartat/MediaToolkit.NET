@@ -946,6 +946,21 @@ capture.TryGrab(TimeSpan.FromSeconds(1), (in VideoFrame frame) => Screenshot(fra
 A still window sends one frame at the start and then one when it draws; a minimised window sends none. `window list` and
 `window <title part|0xHWND|monitor:N> 3 shot.bmp` in the sample try it.
 
+**When the sound was recorded.** `AudioFrame.Timestamp` of a `WasapiCapture` counts the samples delivered, so it falls behind
+real time by every gap; loopback delivers nothing while nothing plays. Inside the handler `PacketClockTime` is when the first
+sample was recorded, on the clock of `Stopwatch`, which is what to compare with the time a video frame arrived:
+
+```csharp
+capture.FrameCaptured += (in AudioFrame frame) =>
+{
+    TimeSpan? recorded = capture.PacketClockTime;   // compare with Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())
+    long? position = capture.PacketDevicePosition;  // in frames; a jump past the packet before is sound that was left out
+};
+```
+
+`PacketDiscontinuity` is the device's own flag for such a loss, which it does not raise every time. The sound of one process
+has a clock time and no position.
+
 **Sound of one process** (`WasapiCapture.ForProcess`, Windows 10 version 2004 or newer) listens to what a process and its
 children play, or to everything but them, whichever device they play through:
 

@@ -353,9 +353,19 @@ static int RecordAudio(int seconds)
 
     var blocks = 0;
     var peak = 0.0;
+    var started = Stopwatch.GetTimestamp();
+    TimeSpan? first = null;
+    var gaps = 0;
 
     capture.FrameCaptured += (in AudioFrame frame) =>
     {
+        // WASAPI says when each packet was recorded; the first one and the gaps matter when sound is put beside video.
+        if (OperatingSystem.IsWindows() && capture is WasapiCapture wasapi)
+        {
+            first ??= wasapi.PacketClockTime - Stopwatch.GetElapsedTime(0, started);
+            gaps += blocks > 0 && wasapi.PacketDiscontinuity ? 1 : 0;
+        }
+
         blocks++;
         peak = Math.Max(peak, PeakOf(frame));
     };
@@ -367,6 +377,10 @@ static int RecordAudio(int seconds)
     capture.Stop();
 
     Console.WriteLine($"Blocks received: {blocks}, peak level: {peak:0.000}");
+    if (first is { } at)
+    {
+        Console.WriteLine($"First sample recorded {at.TotalMilliseconds:0} ms after the start, gaps flagged: {gaps}");
+    }
     return 0;
 }
 

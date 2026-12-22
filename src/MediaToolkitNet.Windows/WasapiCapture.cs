@@ -105,6 +105,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     private WasapiCapture(ComRef<IAudioClient> client, AudioFormat format, int blockAlign)
     {
         _loopback = false;
+        _countsFrames = false;
         Ole32.Initialize();
         try
         {
@@ -280,6 +281,9 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 return;
             }
 
+            PacketClockTime = null;
+            PacketDevicePosition = null;
+            PacketDiscontinuity = false;
             HResult.ThrowIfFailed(_client.Value.Start(), "IAudioClient::Start");
 
             _cancellation = new CancellationTokenSource();
@@ -327,6 +331,29 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             _cancellation = null;
         }
     }
+
+    /// <summary>
+    /// When the first sample of the packet being delivered was recorded, on the clock of
+    /// <see cref="System.Diagnostics.Stopwatch"/>: compare it with <c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>
+    /// taken where a video frame arrives. Read it inside <see cref="FrameCaptured"/>; null before the first packet and when
+    /// the device could not say. <see cref="AudioFrame.Timestamp"/> only counts the samples delivered, so it falls behind
+    /// this clock by every gap.
+    /// </summary>
+    public TimeSpan? PacketClockTime { get; private set; }
+
+    private readonly bool _countsFrames = true;
+
+    /// <summary>
+    /// The device's position, in frames since the stream started, of the first sample of that packet; null for the sound of one
+    /// process, where Windows does not count. A jump of more than the packet before held is sound that was not delivered.
+    /// </summary>
+    public long? PacketDevicePosition { get; private set; }
+
+    /// <summary>
+    /// True when the device says samples were lost or left out before that packet; the first packet of a stream may say so too.
+    /// It does not say so every time: <see cref="PacketDevicePosition"/> shows the rest.
+    /// </summary>
+    public bool PacketDiscontinuity { get; private set; }
 
     private void CaptureLoop(CancellationToken token)
     {
@@ -391,13 +418,18 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     private void ReadPacket(ref TimeSpan position)
     {
         HResult.ThrowIfFailed(
-            Wasapi.GetCaptureBuffer(_capture.Value, out var data, out var frames, out var flags, out _, out _),
+            Wasapi.GetCaptureBuffer(_capture.Value, out var data, out var frames, out var flags, out var devicePosition, out var clock),
             "IAudioCaptureClient::GetBuffer");
 
         try
         {
             if (frames > 0)
             {
+                // AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY is 1, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR is 4. The clock is the
+                // performance counter in units of 100 ns.
+                PacketDiscontinuity = (flags & 1) != 0;
+                PacketDevicePosition = _countsFrames ? (long)devicePosition : null;
+                PacketClockTime = (flags & 4) != 0 ? null : TimeSpan.FromTicks((long)clock);
                 Deliver(data, (int)frames, flags, position);
                 position += Format.DurationOf(frames);
             }
