@@ -24,6 +24,9 @@ H.264 from MPEG-TS and AAC from AVI are refused.
 ADDED: MediaFoundationPlayer has PlaybackRate, Loop, OutputDevice, AudioTracks and AudioTrack. Forward rates and audio
 tracks only; tried with one output device.
 
+ADDED: MediaFoundationTranscoder and MediaFoundationRecorder write MP3, WMA, FLAC and ALAC. MediaCodec has Alac and Wma,
+which the FFmpeg and mpv backends know too; GStreamer does not. AV1 and VP9 are not written through Media Foundation.
+
 The other packages have no changes and are released under the same version.
 
 TESTED on Windows 11: each format pair above, padded and bottom-up input, rate and channel conversion, and a camera and a

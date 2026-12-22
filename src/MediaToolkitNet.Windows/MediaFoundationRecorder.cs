@@ -48,6 +48,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     private readonly GpuDevice? _device;
     private ComPtr _manager;
 
+    private readonly string _outputPath;
     private ComPtr _writer;
     private bool _started;
     private bool _disposed;
@@ -86,6 +87,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         MfApi.Startup();
+        _outputPath = outputPath;
         _device = device;
         _manager = device is null ? default : MediaEngine.CreateDeviceManager(device.Device);
 
@@ -292,7 +294,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             throw new NotSupportedException("Media Foundation has no constant quality here, so Quality cannot be set: give a bit rate.");
         }
 
-        var codec = settings.Codec == MediaCodec.Default ? MediaCodec.Aac : settings.Codec;
+        var codec = settings.Codec == MediaCodec.Default ? MfAudioOutput.DefaultFor(_outputPath) : settings.Codec;
         var subtype = MediaFoundationFormatMap.ToEncoderSubtype(codec);
         if (subtype == Guid.Empty)
         {
@@ -300,7 +302,8 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         var pcm = codec == MediaCodec.Pcm;
-        var written = pcm ? settings.Format.SampleFormat : SampleFormat.S16;
+        var lossless = MfAudioOutput.IsLossless(codec);
+        var written = pcm || lossless ? settings.Format.SampleFormat : SampleFormat.S16;
         if (settings.SampleFormat is { } asked && asked != written)
         {
             throw new NotSupportedException($"Media Foundation writes {codec} as {written} here, so SampleFormat cannot be {asked}.");
@@ -317,27 +320,35 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 
         uint streamIndex;
         void* output;
-        HResult.ThrowIfFailed(MfApi.MFCreateMediaType(&output), "MFCreateMediaType");
-        try
+        if (codec is MediaCodec.Mp3 or MediaCodec.Wma or MediaCodec.Flac or MediaCodec.Alac)
         {
-            HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.MajorType, WinGuids.MediaTypeAudio), "SetGUID(MAJOR_TYPE)");
-            HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.Subtype, subtype), "SetGUID(SUBTYPE)");
-            Mf.SetUint32(output, WinGuids.AudioBitsPerSample, pcm ? bitsPerSample : 16);
-            Mf.SetUint32(output, WinGuids.AudioSamplesPerSecond, (uint)settings.Format.SampleRate);
-            Mf.SetUint32(output, WinGuids.AudioChannels, (uint)settings.Format.Channels);
-            if (pcm)
-            {
-                Mf.SetUint32(output, WinGuids.AudioBlockAlignment, (uint)settings.Format.BlockAlign);
-            }
-
-            Mf.SetUint32(
-                output, WinGuids.AudioAverageBytesPerSecond, (uint)(pcm ? settings.Format.AverageBytesPerSecond : bitrate / 8));
-
-            HResult.ThrowIfFailed(Mf.AddStream(_writer.Pointer, output, out streamIndex), "IMFSinkWriter::AddStream");
+            using var offered = OfferedType(codec, settings);
+            HResult.ThrowIfFailed(Mf.AddStream(_writer.Pointer, offered.Pointer, out streamIndex), "IMFSinkWriter::AddStream");
         }
-        finally
+        else
         {
-            Com.Release(output);
+            HResult.ThrowIfFailed(MfApi.MFCreateMediaType(&output), "MFCreateMediaType");
+            try
+            {
+                HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.MajorType, WinGuids.MediaTypeAudio), "SetGUID(MAJOR_TYPE)");
+                HResult.ThrowIfFailed(Mf.SetGuid(output, WinGuids.Subtype, subtype), "SetGUID(SUBTYPE)");
+                Mf.SetUint32(output, WinGuids.AudioBitsPerSample, pcm ? bitsPerSample : 16);
+                Mf.SetUint32(output, WinGuids.AudioSamplesPerSecond, (uint)settings.Format.SampleRate);
+                Mf.SetUint32(output, WinGuids.AudioChannels, (uint)settings.Format.Channels);
+                if (pcm)
+                {
+                    Mf.SetUint32(output, WinGuids.AudioBlockAlignment, (uint)settings.Format.BlockAlign);
+                }
+
+                Mf.SetUint32(
+                    output, WinGuids.AudioAverageBytesPerSecond, (uint)(pcm ? settings.Format.AverageBytesPerSecond : bitrate / 8));
+
+                HResult.ThrowIfFailed(Mf.AddStream(_writer.Pointer, output, out streamIndex), "IMFSinkWriter::AddStream");
+            }
+            finally
+            {
+                Com.Release(output);
+            }
         }
 
         void* input;
@@ -364,6 +375,41 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 
         _streams.Add(new StreamEntry(streamIndex, isVideo: false) { AudioFormat = settings.Format });
         return _streams.Count - 1;
+    }
+
+    // Nothing here converts the sound or can warn, so the rate, the channels and a bit rate that was asked for must be ones
+    // the encoder has.
+    private static ComPtr OfferedType(MediaCodec codec, AudioEncodingSettings settings)
+    {
+        var format = settings.Format;
+        var bits = 16;
+        if (MfAudioOutput.IsLossless(codec))
+        {
+            bits = format.SampleFormat switch
+            {
+                SampleFormat.U8 => 8,
+                SampleFormat.S16 => 16,
+                SampleFormat.S32 => codec == MediaCodec.Alac ? 32 : 24,
+                _ => throw new NotSupportedException($"{codec} holds whole numbers, so it is not written from {format.SampleFormat} sound."),
+            };
+            if (settings.BitrateBitsPerSecond > 0)
+            {
+                throw new NotSupportedException($"{codec} is lossless, so a bit rate cannot be set.");
+            }
+        }
+
+        if (MfAudioOutput.Choose(codec, format.Channels, format.SampleRate, bits, settings.BitrateBitsPerSecond, out var shape) is { } refusal)
+        {
+            throw new NotSupportedException(refusal + ".");
+        }
+
+        if (settings.BitrateBitsPerSecond > 0 && shape.Bitrate != settings.BitrateBitsPerSecond)
+        {
+            throw new NotSupportedException(
+                $"the {codec} encoder has no bit rate of {settings.BitrateBitsPerSecond} for this sound; the nearest is {shape.Bitrate}.");
+        }
+
+        return MfAudioOutput.CreateType(codec, shape);
     }
 
     // The hardware encoders of the device's adapter, which are the only ones a device recorder accepts.

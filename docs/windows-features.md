@@ -52,11 +52,11 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 |---|---|---|---|
 | Probing (Source Reader) | Streams, duration, formats | yes | `MediaFoundationProber` |
 | Listing MFTs (`MFTEnumEx`) | Installed encoders and decoders | yes | `MediaFoundationCodecs.List` |
-| Transcoding (Source Reader, Sink Writer) | Re-encode a file | partial | Encodes H.264/HEVC and AAC, with trim, scaling and frame rate |
-| Other Windows codecs | AV1, VP9, MP3, WMA, FLAC, ALAC (some need extensions) | no | not offered as output |
+| Transcoding (Source Reader, Sink Writer) | Re-encode a file | partial | Encodes H.264/HEVC and AAC, MP3, WMA, FLAC, ALAC, with trim, scaling and frame rate |
+| Other Windows codecs | AV1, VP9, MP3, WMA, FLAC, ALAC (some need extensions) | partial | MP3, WMA, FLAC and ALAC by the transcoder and recorder. AV1 and VP9 are refused: the MP4 sink did not take the hardware encoders tried |
 | Stream copy (remux) | Change the container or cut without re-encoding | yes | H.264, HEVC, AAC, MP3, AC-3 into MP4; no subtitles; MP4 edit lists are not honoured |
 | Subtitles and chapters | Carry over or burn in | no | |
-| Recording your own frames (Sink Writer) | Encode from application code | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC, PCM in `.wav`; MJPEG is mapped but has no encoder here |
+| Recording your own frames (Sink Writer) | Encode from application code | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC, MP3, WMA, FLAC, ALAC, PCM in `.wav`; MJPEG is mapped but has no encoder here |
 | Fragmented MP4 | The file survives a killed process | partial | `MediaFoundationRecorder(fragmented: true)`; the transcoder does not write it |
 | Choice of hardware encoder | Intel, NVIDIA, AMD MFTs | yes | video only, by name and reported (`VideoEncoder`) |
 | Hardware decoding (DXVA, D3D11) | Decode on the GPU | partial | transcoder only, `direct3D: true`, off by default because of unexplained crashes |

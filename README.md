@@ -1011,11 +1011,19 @@ var issues = new MediaFoundationTranscoder().Validate(request);       // errors 
 var result = await new MediaFoundationTranscoder(hardwareEncoders: true).RunAsync(request, progress, cancellation);
 ```
 
-It does less than the FFmpeg backend and refuses the rest with a reason: one video stream (H.264 or HEVC) and one AAC audio
-stream encoded, from one input into `.mp4`, `.m4v` or `.m4a`; no filters, quality-based rate control, encoder options, tags or
+It does less than the FFmpeg backend and refuses the rest with a reason: one video stream (H.264 or HEVC) and one audio
+stream encoded, from one input. `.mp4`, `.m4v` and `.m4a` take AAC, ALAC or MP3 sound; `.mp3`, `.wma` and `.flac` take one
+sound stream of that kind, which is also what is written when no codec is named. No filters, quality-based rate control, encoder options, tags or
 chapters (the chapters and tags of the input are not carried over, which the validation warns about). The AAC encoder takes 44.1
 or 48 kHz, one or two channels and 96, 128, 160 or 192 kb/s; another bit rate is rounded to the nearest and reported.
 Which video encoders there are depends on the machine, and many have none for HEVC: such a request is refused too.
+
+MP3, WMA, FLAC and ALAC are written in one of the types Windows' encoder offers: a channel count or rate it lacks is refused
+with those it has, and a bit rate is rounded to the nearest and reported. FLAC takes 8, 16 or 24 bits and ALAC 16, 24 or 32,
+from `SampleFormat` or the input. `MediaFoundationRecorder` writes the same four and, having no way to warn or convert,
+refuses any rate, channel count or bit rate the encoder does not have. AV1 and VP9 are not written: on the machine this was
+tried on, Windows' MP4 writer took neither encoder's output.
+
 **Stream copy.** `OutputStream.Copy` and `TranscodeRequest.Remux` move H.264 or HEVC video and AAC, MP3 or AC-3 sound into MP4
 without decoding them, any number of sound tracks, and one stream can be copied while the other is re-encoded. A copy that is
 trimmed starts at the key frame at or before `Start`. Other codecs are refused; H.264 from MPEG-TS and AAC from AVI are not

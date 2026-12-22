@@ -95,7 +95,16 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     private sealed record VideoJob(
         int Source, MediaCodec Codec, int Width, int Height, Rational FrameRate, int Bitrate, int KeyFrames, string? Encoder);
 
-    private sealed record AudioJob(int Source, int SampleRate, int Channels, int Bitrate);
+    private sealed record AudioJob(int Source, int SampleRate, int Channels, int Bitrate)
+    {
+        public MediaCodec Codec { get; init; } = MediaCodec.Aac;
+
+        /// <summary>The width of the samples the encoder is given.</summary>
+        public int Bits { get; init; } = 16;
+
+        /// <summary>The encoder's own output type, for every codec but AAC.</summary>
+        public MfAudioOutput.Shape? Shape { get; init; }
+    }
 
     private sealed record CopyJob(int Source, MediaStreamKind Kind, MediaCodec Codec);
 
@@ -119,9 +128,17 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             new(issues, info, video, audio, copies, request.Start ?? TimeSpan.Zero, request.End);
 
         var extension = Path.GetExtension(request.Output).ToLowerInvariant();
-        if (extension is not (".mp4" or ".m4v" or ".m4a") || request.Container is not (MediaContainer.Auto or MediaContainer.Mp4))
+        MediaContainer? container = extension switch
         {
-            Error("Media Foundation writes MP4 here: give the output a .mp4, .m4v or .m4a name");
+            ".mp4" or ".m4v" or ".m4a" => MediaContainer.Mp4,
+            ".mp3" => MediaContainer.Mp3,
+            ".flac" => MediaContainer.Flac,
+            ".wma" => MediaContainer.Auto, // ASF has no container of its own in this library.
+            _ => null,
+        };
+        if (container is null || (request.Container != MediaContainer.Auto && request.Container != container))
+        {
+            Error("Media Foundation writes MP4 (.mp4, .m4v, .m4a), MP3, WMA and FLAC here: give the output such a name");
         }
 
         if (request.Metadata is not null)
@@ -219,7 +236,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     }
                     else if (Pick(info, encode.Source, MediaStreamKind.Audio, Error) is { } source)
                     {
-                        audio = PlanAudio(source, encode.Settings, Error, Warn);
+                        audio = PlanAudio(source, encode.Settings, request.Output, Error, Warn);
                     }
 
                     break;
@@ -267,6 +284,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         if (copies.Count(c => c.Kind == MediaStreamKind.Video) + (video is null ? 0 : 1) > 1)
         {
             Error("Media Foundation writes one video stream");
+        }
+
+        if (container is not (null or MediaContainer.Mp4) && (video is not null || copies.Count > 0))
+        {
+            Error($"a {extension} file takes one encoded sound stream and nothing else");
         }
 
         // The MP4 reader lists streams last first, the Matroska one first first.
@@ -450,7 +472,8 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
     }
 
-    private static AudioJob? PlanAudio(MediaStreamInfo source, AudioOutputSettings settings, Action<string> error, Action<string> warn)
+    private static AudioJob? PlanAudio(
+        MediaStreamInfo source, AudioOutputSettings settings, string output, Action<string> error, Action<string> warn)
     {
         var refused = false;
         void Refuse(string message)
@@ -459,9 +482,18 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             refused = true;
         }
 
-        if (settings.Codec is not (MediaCodec.Default or MediaCodec.Aac))
+        var codec = settings.Codec == MediaCodec.Default ? MfAudioOutput.DefaultFor(output) : settings.Codec;
+        var extension = Path.GetExtension(output).ToLowerInvariant();
+        var fits = extension switch
         {
-            Refuse($"Media Foundation encodes AAC audio here, not {settings.Codec}");
+            ".mp3" => codec == MediaCodec.Mp3,
+            ".wma" => codec == MediaCodec.Wma,
+            ".flac" => codec == MediaCodec.Flac,
+            _ => codec is MediaCodec.Aac or MediaCodec.Alac or MediaCodec.Mp3,
+        };
+        if (!fits)
+        {
+            Refuse($"Media Foundation does not write {codec} into {extension} here");
         }
 
         if (settings.EncoderName is not null)
@@ -484,9 +516,9 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             Refuse("variable bit rate quality is not supported by Media Foundation: give a bit rate");
         }
 
-        if (settings.SampleFormat is not null)
+        if (settings.SampleFormat is not null && !MfAudioOutput.IsLossless(codec))
         {
-            warn("sample format is ignored: AAC is encoded from 16-bit samples");
+            warn($"sample format is ignored: {codec} is encoded from 16-bit samples");
         }
 
         if (settings.ChannelMask is not null)
@@ -496,6 +528,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
         var native = source.Audio ?? default;
         var channels = settings.Channels ?? native.Channels;
+        if (codec != MediaCodec.Aac)
+        {
+            return refused ? null : PlanOtherAudio(source.Index, codec, native, channels, settings, error, warn);
+        }
+
         if (channels is not (1 or 2))
         {
             Refuse($"the Media Foundation AAC encoder takes one or two channels here, not {channels}: ask for Channels = 2");
@@ -532,6 +569,61 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
 
         return new AudioJob(source.Index, rate, channels, bitrate);
+    }
+
+    private static AudioJob? PlanOtherAudio(
+        int source, MediaCodec codec, AudioFormat native, int channels, AudioOutputSettings settings, Action<string> error, Action<string> warn)
+    {
+        var lossless = MfAudioOutput.IsLossless(codec);
+        var bits = 16;
+        if (lossless)
+        {
+            var format = settings.SampleFormat ?? native.SampleFormat;
+            bits = format switch
+            {
+                SampleFormat.U8 when settings.SampleFormat is not null => 8,
+                SampleFormat.S32 or SampleFormat.F32 when settings.SampleFormat is null => 24,
+                SampleFormat.S32 => codec == MediaCodec.Alac ? 32 : 24,
+                SampleFormat.F32 or SampleFormat.F64 => 0,
+                _ => 16,
+            };
+            if (bits == 0)
+            {
+                error($"{codec} holds whole numbers, so SampleFormat cannot be {settings.SampleFormat}");
+                return null;
+            }
+
+            if (settings.SampleFormat == SampleFormat.S32 && bits == 24)
+            {
+                warn("FLAC is written with 24 bits here, not 32");
+            }
+
+            if (settings.BitrateBitsPerSecond > 0)
+            {
+                warn($"the bit rate is ignored: {codec} is lossless");
+            }
+        }
+
+        var rates = MfAudioOutput.Rates(codec, channels);
+        var rate = settings.SampleRate ?? native.SampleRate;
+        if (settings.SampleRate is null && rates.Count > 0 && !rates.Contains(rate))
+        {
+            rate = rates.FirstOrDefault(r => r >= rate, rates[^1]);
+            warn($"the input's {native.SampleRate} Hz is not a rate the {codec} encoder takes; the audio is written at {rate} Hz");
+        }
+
+        if (MfAudioOutput.Choose(codec, channels, rate, bits, settings.BitrateBitsPerSecond, out var shape) is { } refusal)
+        {
+            error(refusal);
+            return null;
+        }
+
+        if (!lossless && settings.BitrateBitsPerSecond > 0 && shape.Bitrate != settings.BitrateBitsPerSecond)
+        {
+            warn($"the {codec} encoder has no bit rate of {settings.BitrateBitsPerSecond}; it is written at {shape.Bitrate}");
+        }
+
+        return new AudioJob(source, rate, channels, shape.Bitrate) { Codec = codec, Bits = bits, Shape = shape };
     }
 
     // ----------------------------------------------------------------- execution
@@ -973,18 +1065,15 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     private static uint AddAudio(void* reader, void* writer, AudioJob job)
     {
         using var decoded = NewType(WinGuids.MediaTypeAudio, WinGuids.AudioPcm);
-        Mf.SetUint32(decoded.Pointer, WinGuids.AudioBitsPerSample, 16);
+        var block = job.Channels * job.Bits / 8;
+        Mf.SetUint32(decoded.Pointer, WinGuids.AudioBitsPerSample, (uint)job.Bits);
         Mf.SetUint32(decoded.Pointer, WinGuids.AudioSamplesPerSecond, (uint)job.SampleRate);
         Mf.SetUint32(decoded.Pointer, WinGuids.AudioChannels, (uint)job.Channels);
-        Mf.SetUint32(decoded.Pointer, WinGuids.AudioBlockAlignment, (uint)(job.Channels * 2));
-        Mf.SetUint32(decoded.Pointer, WinGuids.AudioAverageBytesPerSecond, (uint)(job.SampleRate * job.Channels * 2));
+        Mf.SetUint32(decoded.Pointer, WinGuids.AudioBlockAlignment, (uint)block);
+        Mf.SetUint32(decoded.Pointer, WinGuids.AudioAverageBytesPerSecond, (uint)(job.SampleRate * block));
         HResult.ThrowIfFailed(Mf.SelectAndSet(reader, (uint)job.Source, decoded.Pointer), "IMFSourceReader::SetCurrentMediaType(audio)");
 
-        using var encoded = NewType(WinGuids.MediaTypeAudio, WinGuids.AudioAac);
-        Mf.SetUint32(encoded.Pointer, WinGuids.AudioBitsPerSample, 16);
-        Mf.SetUint32(encoded.Pointer, WinGuids.AudioSamplesPerSecond, (uint)job.SampleRate);
-        Mf.SetUint32(encoded.Pointer, WinGuids.AudioChannels, (uint)job.Channels);
-        Mf.SetUint32(encoded.Pointer, WinGuids.AudioAverageBytesPerSecond, (uint)(job.Bitrate / 8));
+        using var encoded = job.Shape is { } shape ? MfAudioOutput.CreateType(job.Codec, shape) : AacType(job);
         HResult.ThrowIfFailed(Mf.AddStream(writer, encoded.Pointer, out var index), "IMFSinkWriter::AddStream(audio)");
 
         HResult.ThrowIfFailed(Mf.GetCurrentMediaType(reader, (uint)job.Source, out var current), "IMFSourceReader::GetCurrentMediaType");
@@ -998,6 +1087,16 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         }
 
         return index;
+    }
+
+    private static ComPtr AacType(AudioJob job)
+    {
+        var encoded = NewType(WinGuids.MediaTypeAudio, WinGuids.AudioAac);
+        Mf.SetUint32(encoded.Pointer, WinGuids.AudioBitsPerSample, 16);
+        Mf.SetUint32(encoded.Pointer, WinGuids.AudioSamplesPerSecond, (uint)job.SampleRate);
+        Mf.SetUint32(encoded.Pointer, WinGuids.AudioChannels, (uint)job.Channels);
+        Mf.SetUint32(encoded.Pointer, WinGuids.AudioAverageBytesPerSecond, (uint)(job.Bitrate / 8));
+        return encoded;
     }
 
     // The stream's own type on both sides of the writer and as what the reader delivers: nothing is decoded.
