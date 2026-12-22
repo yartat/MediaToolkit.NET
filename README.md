@@ -718,8 +718,12 @@ player.Open("movie.mp4");
 player.Play();                                                       // from the end it starts over
 ```
 
+`PlaybackRate` (above zero; a rate Windows cannot play is refused), `Loop` (a looped player never reaches `Ended`) and
+`OutputDevice` (a render endpoint from `WasapiDeviceEnumerator`, `null` for the default) can be set before `Open` or while
+playing. `AudioTracks` lists the open media's sound tracks with their languages, and `AudioTrack` chooses the one heard.
+
 `MediaToolkitNetBackends.CreatePlayer` still prefers mpv; ask for this one directly or through `WindowsBackend`.
-`mf-play <file>` in the sample tries it.
+`mf-play <file> [seconds] [--rate R] [--loop] [--track N] [--output ID]` in the sample tries it.
 
 **Over HTTP.** `MediaFoundationProber`, `MediaFoundationTranscoder` and `MediaFoundationPlayer` take an `http://` address where they
 take a path, with nothing to switch on: Media Foundation reads it in byte ranges and seeks in it, so the server has to answer

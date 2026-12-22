@@ -50,7 +50,7 @@ static int Usage()
                                        seconds in each mode and plays a quiet tone in each (Windows only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -109,7 +109,7 @@ static int Run(string[] args)
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
             "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
-            "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10)),
+            "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-play" => PlayWithGStreamer(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-mix" => MixWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
             "gst-compose" => ComposeWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
@@ -1183,7 +1183,7 @@ static int BenchmarkMediaFoundation(string input, int? width)
     return 0;
 }
 
-static int PlayWithMediaFoundation(string source, int seconds)
+static int PlayWithMediaFoundation(string source, int seconds, string[] args)
 {
     if (!OperatingSystem.IsWindows())
     {
@@ -1191,7 +1191,21 @@ static int PlayWithMediaFoundation(string source, int seconds)
         return 2;
     }
 
-    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer();
+    string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+
+    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer { Loop = args.Contains("--loop") };
+    if (Option("--rate") is { } rate)
+    {
+        player.PlaybackRate = double.Parse(rate, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    if (Option("--output") is { } id)
+    {
+        player.OutputDevice = new MediaToolkitNet.Windows.WasapiDeviceEnumerator()
+            .Enumerate(MediaToolkitNet.Abstractions.Devices.MediaDeviceKind.AudioRender)
+            .FirstOrDefault(d => d.Id == id) ?? throw new ArgumentException($"no audio output with id {id}; see 'devices'");
+    }
+
     long frames = 0;
     var last = TimeSpan.Zero;
     var ended = new ManualResetEventSlim();
@@ -1212,6 +1226,16 @@ static int PlayWithMediaFoundation(string source, int seconds)
 
     player.Open(source);
     Console.WriteLine($"duration {player.Duration.TotalSeconds:0.00} s, seekable {player.CanSeek}");
+    if (Option("--track") is { } track)
+    {
+        player.AudioTrack = int.Parse(track, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    for (var i = 0; i < player.AudioTracks.Count; i++)
+    {
+        Console.WriteLine($"audio track {i}: {player.AudioTracks[i].Language ?? "no language"}{(i == player.AudioTrack ? " (playing)" : string.Empty)}");
+    }
+
     player.Play();
     ended.Wait(TimeSpan.FromSeconds(seconds));
     Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), position {player.Position.TotalSeconds:0.00} s");

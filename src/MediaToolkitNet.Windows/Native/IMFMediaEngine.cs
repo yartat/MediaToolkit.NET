@@ -197,6 +197,72 @@ internal unsafe partial interface IMFMediaEngine
     int OnVideoStreamTick(long* presentationTime);
 }
 
+// Declared as far as ApplyStreamSelections; a method nobody calls is there by name alone, to keep the numbering.
+[GeneratedComInterface]
+[Guid("83015ead-b1e6-40d0-a98a-37145ffe1ad1")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IMFMediaEngineEx : IMFMediaEngine
+{
+    // 45
+    [PreserveSig]
+    int SetSourceFromByteStream();
+
+    [PreserveSig]
+    int GetStatistics();
+
+    [PreserveSig]
+    int UpdateVideoStream();
+
+    [PreserveSig]
+    double GetBalance();
+
+    [PreserveSig]
+    int SetBalance();
+
+    // 50
+    [PreserveSig]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    bool IsPlaybackRateSupported(double rate);
+
+    [PreserveSig]
+    int FrameStep();
+
+    [PreserveSig]
+    int GetResourceCharacteristics();
+
+    [PreserveSig]
+    int GetPresentationAttribute();
+
+    // 54
+    [PreserveSig]
+    int GetNumberOfStreams(uint* count);
+
+    // 55: PROPVARIANT* value
+    [PreserveSig]
+    int GetStreamAttribute(uint stream, Guid* attribute, void* value);
+
+    // 56
+    [PreserveSig]
+    int GetStreamSelection(uint stream, int* enabled);
+
+    // 57
+    [PreserveSig]
+    int SetStreamSelection(uint stream, int enabled);
+
+    // 58
+    [PreserveSig]
+    int ApplyStreamSelections();
+}
+
+[GeneratedComInterface]
+[Guid("7a3bac98-0e76-49fb-8c20-8a86fd98eaf2")]
+[SupportedOSPlatform("windows")]
+internal partial interface IMFMediaEngineAudioEndpointId
+{
+    [PreserveSig]
+    int SetAudioEndpointId([MarshalAs(UnmanagedType.LPWStr)] string? endpointId);
+}
+
 [GeneratedComInterface]
 [Guid("4D645ACE-26AA-4688-9BE1-DF3516990B93")]
 [SupportedOSPlatform("windows")]

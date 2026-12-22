@@ -9,6 +9,7 @@ using System.Runtime.Versioning;
 using FluentAssertions;
 using FluentAssertions.Execution;
 using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Devices;
 using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Abstractions.Playback;
@@ -40,6 +41,13 @@ public sealed class MediaPlayerSoundFactAttribute : FactAttribute
 {
     /// <summary>Initializes a new instance of the <see cref="MediaPlayerSoundFactAttribute"/> class.</summary>
     public MediaPlayerSoundFactAttribute() => Skip = new MediaPlayerFactAttribute().Skip ?? new ProcessLoopbackFactAttribute().Skip;
+}
+
+/// <summary>A media player sound fact that also needs FFmpeg, to make media Windows cannot write.</summary>
+public sealed class MediaPlayerSoundAndFFmpegFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="MediaPlayerSoundAndFFmpegFactAttribute"/> class.</summary>
+    public MediaPlayerSoundAndFFmpegFactAttribute() => Skip = new MediaPlayerSoundFactAttribute().Skip ?? FFmpegEnvironment.SkipReason;
 }
 
 /// <summary>
@@ -285,6 +293,161 @@ public unsafe class MediaFoundationPlayerTests
             .Any(backend => backend.Name != "windows" && backend.Capabilities.HasFlag(BackendCapabilities.Playback));
         var chosen = MediaToolkitNet.MediaToolkitNetBackends.Select(BackendCapabilities.Playback)!.Name;
         (chosen == "windows").Should().Be(!another, $"'{chosen}' was chosen and the Windows player comes after every other");
+    }
+
+    [MediaPlayerFact]
+    public void TheRateSetIsTheRateTheMediaPlaysAt()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0, PlaybackRate = 2 };
+        var ended = new ManualResetEventSlim();
+        player.StateChanged += (_, e) =>
+        {
+            if (e.Current == PlaybackState.Ended)
+            {
+                ended.Set();
+            }
+        };
+        player.Open(Movie(media, seconds: 4));
+        player.PlaybackRate.Should().Be(2, "it was set before Open");
+
+        var clock = Stopwatch.StartNew();
+        player.Play();
+        ended.Wait(TimeSpan.FromSeconds(15)).Should().BeTrue();
+
+        clock.Elapsed.TotalSeconds.Should().BeInRange(1.6, 3, "four seconds at twice the speed");
+    }
+
+    [MediaPlayerFact]
+    public void TheRateChangedWhilePlayingTakesEffectAndARateThatCannotBeIsRefused()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0 };
+        player.Open(Movie(media, seconds: 4));
+        player.Play();
+        Thread.Sleep(300);
+        player.PlaybackRate = 0.5;
+        Thread.Sleep(500); // the change itself holds the clock for a moment
+        var from = player.Position;
+        Thread.Sleep(2000);
+
+        (player.Position - from).Should().BeCloseTo(TimeSpan.FromSeconds(1), Tolerance);
+        player.PlaybackRate.Should().Be(0.5);
+
+        var zero = () => player.PlaybackRate = 0;
+        zero.Should().Throw<ArgumentOutOfRangeException>();
+        var absurd = () => player.PlaybackRate = 10000;
+        absurd.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("10000");
+        player.PlaybackRate.Should().Be(0.5, "a refused rate changes nothing");
+    }
+
+    [MediaPlayerFact]
+    public void ALoopedFileStartsOverUntilTheLoopIsSwitchedOff()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0, Loop = true };
+        var times = new List<double>();
+        var ended = new ManualResetEventSlim();
+        player.VideoFrameDecoded += (in VideoFrame f) =>
+        {
+            lock (times)
+            {
+                times.Add(f.Timestamp.TotalSeconds);
+            }
+        };
+        player.StateChanged += (_, e) =>
+        {
+            if (e.Current == PlaybackState.Ended)
+            {
+                ended.Set();
+            }
+        };
+        player.Open(Movie(media));
+        player.Play();
+
+        ended.Wait(TimeSpan.FromSeconds(3.5)).Should().BeFalse("a looped file does not end");
+        player.State.Should().Be(PlaybackState.Playing);
+        lock (times)
+        {
+            times.Zip(times.Skip(1)).Should().Contain(pair => pair.Second < pair.First - 1, "the picture started over");
+        }
+
+        player.Loop = false;
+        ended.Wait(TimeSpan.FromSeconds(8)).Should().BeTrue("without the loop it ends");
+    }
+
+    [MediaPlayerSoundAndFFmpegFact]
+    public void TheAudioTrackChosenIsTheOneHeard()
+    {
+        using var media = new TestMedia();
+        var path = media.PathTo("two-tracks.mp4");
+        FfmpegProgram.Run(
+            "-f lavfi -i sine=frequency=440:duration=8 -f lavfi -i sine=frequency=880:duration=8 -map 0 -map 1 -c:a aac " +
+            $"-metadata:s:a:0 language=eng -metadata:s:a:1 language=fra \"{path}\"");
+        using var low = new Tone(440);
+        using var high = new Tone(880);
+        using var player = new MediaFoundationPlayer { Volume = 0.5 };
+        player.Open(path);
+
+        player.AudioTracks.Should().HaveCount(2);
+        player.AudioTracks.Select(t => t.Language).Should().OnlyContain(l => l != null).And.OnlyHaveUniqueItems();
+        var english = player.AudioTracks.ToList().FindIndex(t => t.Language!.StartsWith("en", StringComparison.Ordinal));
+        english.Should().BeGreaterThanOrEqualTo(0);
+        var french = 1 - english;
+
+        player.AudioTrack = french;
+        player.AudioTrack.Should().Be(french);
+        player.Play();
+        Thread.Sleep(700);
+        var (a, b) = Both(low, high);
+        b.Should().BeGreaterThan(0.01, "the French track is the 880 Hz one");
+        a.Should().BeLessThan(b / 10);
+
+        player.AudioTrack = english;
+        Thread.Sleep(700);
+        (a, b) = Both(low, high);
+        a.Should().BeGreaterThan(0.01, "switched while playing");
+        b.Should().BeLessThan(a / 10);
+
+        var none = () => player.AudioTrack = 2;
+        none.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
+    [MediaPlayerSoundFact]
+    public void TheOutputDeviceNamedIsUsedAndOneThatIsNotThereIsRefused()
+    {
+        using var media = new TestMedia();
+        var file = Movie(media, seconds: 4);
+        var device = new WasapiDeviceEnumerator().GetDefault(MediaDeviceKind.AudioRender)!;
+        var missing = new MediaDevice("{0.0.0.00000000}.{00000000-0000-0000-0000-000000000000}", "gone", MediaDeviceKind.AudioRender, "wasapi", false);
+
+        using (var refused = new MediaFoundationPlayer { OutputDevice = missing })
+        {
+            var open = () => refused.Open(file);
+            open.Should().Throw<MediaToolkitNetException>().Which.Message.Should().Contain("gone");
+        }
+
+        using var listener = new Tone(440);
+        using var player = new MediaFoundationPlayer { Volume = 0.25, OutputDevice = device };
+        player.Open(file);
+        player.OutputDevice.Should().Be(device);
+        var change = () => player.OutputDevice = missing;
+        change.Should().Throw<MediaToolkitNetException>();
+        player.OutputDevice.Should().Be(device, "a refused device changes nothing");
+
+        player.Play();
+        Thread.Sleep(500);
+        listener.Amplitude(TimeSpan.FromMilliseconds(500)).Should().BeGreaterThan(0.02);
+        player.OutputDevice = null;
+        player.OutputDevice.Should().BeNull();
+    }
+
+    // Both listeners over the same stretch of time.
+    private static (double Low, double High) Both(Tone low, Tone high)
+    {
+        var other = Task.Run(() => high.Amplitude(TimeSpan.FromMilliseconds(500)));
+        var first = low.Amplitude(TimeSpan.FromMilliseconds(500));
+        return (first, other.Result);
     }
 
     internal static string Movie(TestMedia media, int seconds = 2)

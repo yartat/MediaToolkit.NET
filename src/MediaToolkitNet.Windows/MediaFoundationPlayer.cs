@@ -3,9 +3,12 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Devices;
 using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Abstractions.Playback;
@@ -14,6 +17,10 @@ using MediaToolkitNet.Interop.Com;
 using MediaToolkitNet.Windows.Native;
 
 namespace MediaToolkitNet.Windows;
+
+/// <summary>One audio track of the media open in a <see cref="MediaFoundationPlayer"/>.</summary>
+/// <param name="Language">The language the file names for it, or <see langword="null"/> when it names none.</param>
+public sealed record MediaFoundationAudioTrack(string? Language);
 
 /// <summary>
 /// Plays a file or URL with the Media Foundation Media Engine. Windows plays the sound itself on the default device; the
@@ -44,7 +51,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
 
     // The engine's own reference, and the generated wrapper that calls it; the wrapper holds a reference of its own.
     private ComPtr _engine;
-    private IMFMediaEngine? _media;
+    private IMFMediaEngineEx? _media;
     private ComPtr _manager;
     private ComRef<ID3D11Device> _device;
     private ComRef<ID3D11DeviceContext> _context;
@@ -56,6 +63,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private PlaybackState _state = PlaybackState.Closed;
     private string? _error;
     private double _volume = 1.0;
+    private double _rate = 1.0;
+    private bool _loop;
+    private MediaDevice? _output;
+    private uint[] _audioStreams = [];
+    private MediaFoundationAudioTrack[] _audioTracks = [];
     private int _width;
     private int _height;
     private bool _opening;
@@ -93,6 +105,112 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             {
                 HResult.ThrowIfFailed(media.SetVolume(_volume), "IMFMediaEngine::SetVolume");
             }
+        }
+    }
+
+    /// <summary>How fast the media plays: 1 is normal speed. Kept from one <see cref="Open"/> to the next.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The rate is not a finite number above zero.</exception>
+    /// <exception cref="MediaToolkitNetException">
+    /// Windows cannot play the open media at this rate. A rate set before <see cref="Open"/> is refused by it.
+    /// </exception>
+    public double PlaybackRate
+    {
+        get => _rate;
+        set
+        {
+            if (!double.IsFinite(value) || value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The rate must be a finite number above zero.");
+            }
+
+            if (_media is not null)
+            {
+                ApplyRate(value);
+            }
+
+            _rate = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether the media starts over when it reaches its end. A looped player never reaches <see cref="PlaybackState.Ended"/>.
+    /// </summary>
+    public bool Loop
+    {
+        get => _loop;
+        set
+        {
+            if (_media is { } media)
+            {
+                HResult.ThrowIfFailed(media.SetLoop(value), "IMFMediaEngine::SetLoop");
+            }
+
+            _loop = value;
+        }
+    }
+
+    /// <summary>
+    /// The render endpoint the sound is played on, as <see cref="WasapiDeviceEnumerator"/> lists them, or
+    /// <see langword="null"/> for the default one.
+    /// </summary>
+    /// <exception cref="ArgumentException">The device is not an audio output.</exception>
+    /// <exception cref="MediaToolkitNetException">
+    /// There is no such device. A device set before <see cref="Open"/> is refused by it.
+    /// </exception>
+    public MediaDevice? OutputDevice
+    {
+        get => _output;
+        set
+        {
+            if (value is not null && (value.Kind & MediaDeviceKind.AudioRender) == 0)
+            {
+                throw new ArgumentException($"{value.Name} is not an audio output.", nameof(value));
+            }
+
+            if (_media is not null)
+            {
+                ApplyOutput(value);
+            }
+
+            _output = value;
+        }
+    }
+
+    /// <summary>The audio tracks of the open media, empty when nothing is open.</summary>
+    public IReadOnlyList<MediaFoundationAudioTrack> AudioTracks => _audioTracks;
+
+    /// <summary>The position in <see cref="AudioTracks"/> of the track that is heard, or -1 when there is none.</summary>
+    /// <remarks>The choice is the open media's: <see cref="Open"/> starts with the one Windows takes.</remarks>
+    public int AudioTrack
+    {
+        get
+        {
+            if (_media is { } media)
+            {
+                for (var i = 0; i < _audioStreams.Length; i++)
+                {
+                    int enabled;
+                    if (HResult.Succeeded(media.GetStreamSelection(_audioStreams[i], &enabled)) && enabled != 0)
+                    {
+                        return i;
+                    }
+                }
+            }
+
+            return -1;
+        }
+
+        set
+        {
+            Require();
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(value, _audioStreams.Length);
+            for (var i = 0; i < _audioStreams.Length; i++)
+            {
+                HResult.ThrowIfFailed(_media!.SetStreamSelection(_audioStreams[i], i == value ? 1 : 0), "IMFMediaEngineEx::SetStreamSelection");
+            }
+
+            HResult.ThrowIfFailed(_media!.ApplyStreamSelections(), "IMFMediaEngineEx::ApplyStreamSelections");
         }
     }
 
@@ -135,6 +253,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             _error = null;
             _loaded.Reset();
             CreateEngine();
+            HResult.ThrowIfFailed(_media!.SetLoop(_loop), "IMFMediaEngine::SetLoop");
+            if (_output is not null)
+            {
+                ApplyOutput(_output);
+            }
 
             HResult.ThrowIfFailed(_media!.SetSource(location), "IMFMediaEngine::SetSource");
             HResult.ThrowIfFailed(_media.Load(), "IMFMediaEngine::Load");
@@ -149,6 +272,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             }
 
             HResult.ThrowIfFailed(_media.SetVolume(_volume), "IMFMediaEngine::SetVolume");
+            ApplyRate(_rate);
+            ReadAudioTracks();
             StartPump();
         }
         catch
@@ -245,6 +370,74 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         TransitionTo(PlaybackState.Closed);
     }
 
+    private void ApplyRate(double rate)
+    {
+        if (!_media!.IsPlaybackRateSupported(rate))
+        {
+            throw new MediaToolkitNetException(BackendName, $"this media cannot be played at rate {rate.ToString(CultureInfo.InvariantCulture)}", 0);
+        }
+
+        // Loading puts the rate back to the default one, so both are set.
+        HResult.ThrowIfFailed(_media.SetDefaultPlaybackRate(rate), "IMFMediaEngine::SetDefaultPlaybackRate");
+        HResult.ThrowIfFailed(_media.SetPlaybackRate(rate), "IMFMediaEngine::SetPlaybackRate");
+    }
+
+    // The engine is asked only about a device that is there, so that a wrong one is named rather than failing later.
+    private void ApplyOutput(MediaDevice? device)
+    {
+        if (device is not null)
+        {
+            try
+            {
+                using var found = WasapiDeviceEnumerator.OpenDevice(device, DataFlow.Render);
+            }
+            catch (MediaToolkitNetException ex)
+            {
+                throw new MediaToolkitNetException(BackendName, $"there is no audio output {device.Name}", ex.NativeCode ?? 0);
+            }
+        }
+
+        using var endpoint = ComRef<IMFMediaEngineAudioEndpointId>.Borrow(_engine.Pointer);
+        HResult.ThrowIfFailed(endpoint.Value.SetAudioEndpointId(device?.Id), "IMFMediaEngineAudioEndpointId::SetAudioEndpointId");
+    }
+
+    private void ReadAudioTracks()
+    {
+        uint count;
+        HResult.ThrowIfFailed(_media!.GetNumberOfStreams(&count), "IMFMediaEngineEx::GetNumberOfStreams");
+
+        var streams = new List<uint>();
+        var tracks = new List<MediaFoundationAudioTrack>();
+        for (uint stream = 0; stream < count; stream++)
+        {
+            var key = WinGuids.MajorType;
+            PropVariant value = default;
+            HResult.ThrowIfFailed(_media.GetStreamAttribute(stream, &key, &value), "IMFMediaEngineEx::GetStreamAttribute(major type)");
+            var audio = value.Type == MediaEngine.VariantGuid && *(Guid*)value.Pointer == WinGuids.MediaTypeAudio;
+            _ = Shell.PropVariantClear(&value);
+            if (!audio)
+            {
+                continue;
+            }
+
+            // A file that names no language has no such attribute, and the call fails.
+            key = MediaEngine.StreamLanguage;
+            value = default;
+            string? language = null;
+            if (HResult.Succeeded(_media.GetStreamAttribute(stream, &key, &value)) && value.Type == MediaEngine.VariantString)
+            {
+                language = Marshal.PtrToStringUni(value.Pointer);
+            }
+
+            _ = Shell.PropVariantClear(&value);
+            streams.Add(stream);
+            tracks.Add(new MediaFoundationAudioTrack(language));
+        }
+
+        _audioStreams = [.. streams];
+        _audioTracks = [.. tracks];
+    }
+
     private static TimeSpan Seconds(double value) =>
         double.IsFinite(value) && value > 0 ? TimeSpan.FromSeconds(value) : TimeSpan.Zero;
 
@@ -287,7 +480,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
 
         _engine = new ComPtr(engine);
-        _media = ComRef<IMFMediaEngine>.Borrow(engine).Value;
+        _media = ComRef<IMFMediaEngineEx>.Borrow(engine).Value;
     }
 
     private void CreateDevice()
@@ -499,6 +692,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
 
         _pump = null;
+        _audioStreams = [];
+        _audioTracks = [];
         _stopPump?.Dispose();
         _stopPump = null;
 
