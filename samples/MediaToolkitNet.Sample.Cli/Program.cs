@@ -48,6 +48,8 @@ static int Usage()
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
           wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
                                        seconds in each mode and plays a quiet tone in each (Windows only)
+          mic-effects                  the echo, noise and other effects on the default microphone, plain and for communications
+                                       (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
           mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
@@ -108,6 +110,7 @@ static int Run(string[] args)
             "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "mic-effects" => MicrophoneEffects(),
             "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
             "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-play" => PlayWithGStreamer(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
@@ -1050,6 +1053,38 @@ static int CaptureScreenWithGStreamer(int seconds, string[] args)
     capture.Stop();
     Console.WriteLine($"{frames} frames in {seconds} s");
     return frames > 0 ? 0 : 1;
+}
+
+static int MicrophoneEffects()
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("WASAPI is Windows only.");
+        return 2;
+    }
+
+    foreach (var category in new[] { AudioStreamCategory.Other, AudioStreamCategory.Communications })
+    {
+        using var capture = new WasapiCapture(AudioCaptureSettings.Default, options: new WasapiStreamOptions(category));
+        var effects = capture.GetEffects();
+        Console.WriteLine($"category {category}: {(effects.Count == 0 ? "no effects" : "")}");
+        foreach (var effect in effects)
+        {
+            Console.WriteLine($"  {effect.Type}: {(effect.IsOn ? "on" : "off")}, {(effect.CanSwitch ? "can" : "cannot")} be switched ({effect.Id})");
+        }
+
+        try
+        {
+            capture.SetEchoReference(null);
+            Console.WriteLine("  the echo reference can be chosen");
+        }
+        catch (NotSupportedException ex)
+        {
+            Console.WriteLine($"  {ex.Message}");
+        }
+    }
+
+    return 0;
 }
 
 static int WasapiModes(int seconds)

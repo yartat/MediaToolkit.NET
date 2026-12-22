@@ -17,8 +17,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Low latency (`IAudioClient3`) | Periods shorter than the usual 10 ms | yes | `WasapiMode.LowLatencyShared`, `GetEnginePeriods`; mix format only |
 | System loopback | Everything a render device plays | yes | `WasapiCapture(loopback: true)` |
 | Process loopback | The sound of one process, or all but it (Windows 10 2004+) | yes | `WasapiCapture.ForProcess` |
-| Stream categories and raw mode | Choose the system's processing, or bypass it | yes | `WasapiStreamOptions`; what they change in the sound is not measured |
-| Capture effects (`IAudioEffectsManager`, AEC control, Voice Capture DSP) | Echo and noise suppression, the AEC reference device | no | only indirectly, through the communications category |
+| Stream categories and raw mode | Choose the system's processing, or bypass it | yes | `WasapiStreamOptions`; `Communications` was seen to turn the capture effects on; the sound is not measured |
+| Capture effects (`IAudioEffectsManager`, AEC control, Voice Capture DSP) | Echo and noise suppression, the AEC reference device | partial | `GetEffects`, `SetEffect` and `SetEchoReference` of `WasapiCapture` (Windows 11); no notifications of changes, no Voice Capture DSP; no switchable effect was found to try |
 | Device clock position of capture | Timestamps to synchronise with video | yes | `PacketClockTime`, `PacketDevicePosition` and `PacketDiscontinuity` of `WasapiCapture`; process loopback gives no position |
 | MIDI (WinMM, WinRT, Windows MIDI Services) | Musical messages in and out | no | |
 

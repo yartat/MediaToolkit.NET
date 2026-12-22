@@ -33,6 +33,9 @@ which the FFmpeg and mpv backends know too; GStreamer does not. AV1 and VP9 are 
 ADDED: WasapiCapture.PacketClockTime, PacketDevicePosition and PacketDiscontinuity say when and where each captured packet
 was recorded. Process loopback gives no position.
 
+ADDED: WasapiCapture.GetEffects, SetEffect and SetEchoReference show and control the echo, noise and other effects of a
+capture stream (Windows 11). Switching an effect has not been seen to work: the one microphone tried allows none.
+
 FIXED: an Intel graphics driver (32.0.101.6790) unloads IntelControlLib.dll with the last Direct3D 11 device and can then
 end the process with 0xc0000409. A device the library makes now keeps that DLL loaded. The crash came at random and was
 not reproduced on demand.

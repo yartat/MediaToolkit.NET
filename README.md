@@ -771,6 +771,16 @@ using var call = new WasapiCapture(AudioCaptureSettings.Default, options: option
 using var music = new WasapiRenderer(AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Media, Raw: true));
 ```
 
+**Effects.** `WasapiCapture.GetEffects()` lists the echo cancellation, noise suppression and other effects on the stream (Windows
+11), with whether each is on and whether it may be switched; `SetEffect` switches one and `SetEchoReference` names the output
+the echo canceller takes out of the microphone, where it lets that be chosen. Which effects there are is the driver's and
+Windows' doing: ask for `AudioStreamCategory.Communications` to have them working. `mic-effects` in the sample prints them.
+
+```csharp
+using var capture = new WasapiCapture(AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Communications));
+foreach (var effect in capture.GetEffects()) Console.WriteLine($"{effect.Type}: on {effect.IsOn}, can switch {effect.CanSwitch}");
+```
+
 **Playback position.** `WasapiRenderer.Position` is how much of what `Write` took has been played, by the device's own
 clock, and `Latency` how much is still queued, which is how long it takes for what is written now to be heard; both work in
 all three modes and go back to zero on `Stop`. Silence, whether added by the renderer or played because no data came, is

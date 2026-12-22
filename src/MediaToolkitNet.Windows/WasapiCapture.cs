@@ -220,6 +220,71 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     /// <inheritdoc />
     public event AudioFrameHandler? FrameCaptured;
 
+    /// <summary>
+    /// The effects Windows and the driver have on this stream, in the order they are applied. Which there are depends on the
+    /// device and on the category of the stream (<see cref="AudioStreamCategory.Communications"/> is the one that asks for
+    /// echo and noise suppression); a device with no processing has none. Needs Windows 11.
+    /// </summary>
+    /// <exception cref="NotSupportedException">This Windows or this kind of stream has no effects manager.</exception>
+    public IReadOnlyList<AudioEffect> GetEffects()
+    {
+        using var manager = Service<IAudioEffectsManager>("audio effects manager (it needs Windows 11)");
+
+        AudioEffectNative* effects = null;
+        uint count = 0;
+        HResult.ThrowIfFailed(manager.Value.GetAudioEffects(&effects, &count), "IAudioEffectsManager::GetAudioEffects");
+        try
+        {
+            var list = new AudioEffect[count];
+            for (var i = 0; i < list.Length; i++)
+            {
+                list[i] = new AudioEffect(effects[i].Id, effects[i].State != 0, effects[i].CanSetState != 0);
+            }
+
+            return list;
+        }
+        finally
+        {
+            Ole32.CoTaskMemFree(effects);
+        }
+    }
+
+    /// <summary>Turns an effect of <see cref="GetEffects"/> on or off, when it <see cref="AudioEffect.CanSwitch"/>.</summary>
+    public void SetEffect(Guid id, bool on)
+    {
+        using var manager = Service<IAudioEffectsManager>("audio effects manager (it needs Windows 11)");
+        HResult.ThrowIfFailed(manager.Value.SetAudioEffectState(id, on ? 1 : 0), $"IAudioEffectsManager::SetAudioEffectState ({id})");
+    }
+
+    /// <summary>
+    /// Tells the echo canceller which output it has to take out of the microphone: a render device as
+    /// <see cref="WasapiDeviceEnumerator"/> lists it, or null to leave the choice to Windows.
+    /// </summary>
+    /// <exception cref="NotSupportedException">There is no echo canceller whose reference can be chosen.</exception>
+    public void SetEchoReference(string? deviceId)
+    {
+        using var control = Service<IAcousticEchoCancellationControl>("echo canceller whose reference can be chosen");
+        HResult.ThrowIfFailed(
+            control.Value.SetEchoCancellationRenderEndpoint(deviceId),
+            $"IAcousticEchoCancellationControl::SetEchoCancellationRenderEndpoint ({deviceId ?? "the default"})");
+    }
+
+    private ComRef<T> Service<T>(string what)
+        where T : class
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // E_NOINTERFACE is how a stream or a Windows without it answers.
+        var hr = Wasapi.GetService<T>(_client.Value, out var service);
+        if (hr == unchecked((int)0x80004002))
+        {
+            throw new NotSupportedException($"this stream has no {what}");
+        }
+
+        HResult.ThrowIfFailed(hr, $"IAudioClient::GetService ({what})");
+        return service;
+    }
+
     private AudioFormat Configure(AudioCaptureSettings settings)
     {
         // Loopback capture only works with the endpoint mix format, and shared
