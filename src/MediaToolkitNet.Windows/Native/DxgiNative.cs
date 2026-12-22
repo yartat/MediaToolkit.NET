@@ -88,8 +88,34 @@ public static unsafe partial class Dxgi
     [LibraryImport("dxgi.dll")]
     internal static partial int CreateDXGIFactory1(Guid* riid, void** factory);
 
-    [LibraryImport("d3d11.dll")]
-    internal static partial int D3D11CreateDevice(
+    internal static int D3D11CreateDevice(
+        void* adapter,
+        int driverType,
+        nint software,
+        uint flags,
+        int* featureLevels,
+        uint featureLevelCount,
+        uint sdkVersion,
+        void** device,
+        int* featureLevel,
+        void** immediateContext)
+    {
+        var hr = CreateDevice(
+            adapter, driverType, software, flags, featureLevels, featureLevelCount, sdkVersion, device, featureLevel, immediateContext);
+
+        // The Intel driver unloads IntelControlLib.dll with the last device and can then still run its code, which ends
+        // the process. Pinned (GET_MODULE_HANDLE_EX_FLAG_PIN), it stays. Fails harmlessly where it is not loaded.
+        if (hr >= 0)
+        {
+            nint module;
+            _ = GetModuleHandleEx(1, "IntelControlLib.dll", &module);
+        }
+
+        return hr;
+    }
+
+    [LibraryImport("d3d11.dll", EntryPoint = "D3D11CreateDevice")]
+    private static partial int CreateDevice(
         void* adapter,
         int driverType,
         nint software,
@@ -100,4 +126,7 @@ public static unsafe partial class Dxgi
         void** device,
         int* featureLevel,
         void** immediateContext);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleExW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int GetModuleHandleEx(uint flags, string moduleName, nint* module);
 }

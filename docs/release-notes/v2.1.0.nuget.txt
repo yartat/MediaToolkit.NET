@@ -30,6 +30,10 @@ which the FFmpeg and mpv backends know too; GStreamer does not. AV1 and VP9 are 
 ADDED: WasapiCapture.PacketClockTime, PacketDevicePosition and PacketDiscontinuity say when and where each captured packet
 was recorded. Process loopback gives no position.
 
+FIXED: an Intel graphics driver (32.0.101.6790) unloads IntelControlLib.dll with the last Direct3D 11 device and can then
+end the process with 0xc0000409. A device the library makes now keeps that DLL loaded. The crash came at random and was
+not reproduced on demand.
+
 The other packages have no changes and are released under the same version.
 
 TESTED on Windows 11: each format pair above, padded and bottom-up input, rate and channel conversion, and a camera and a
