@@ -50,7 +50,7 @@ static int Usage()
                                        seconds in each mode and plays a quiet tone in each (Windows only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -1228,6 +1228,13 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
         frames++;
         last = frame.Timestamp;
     };
+    long samples = 0;
+    var sound = "none";
+    player.AudioFrameDecoded += (in AudioFrame frame) =>
+    {
+        samples += frame.SampleCount;
+        sound = frame.Format.ToString();
+    };
     player.StateChanged += (_, e) =>
     {
         Console.WriteLine($"state: {e.Previous} -> {e.Current}");
@@ -1253,6 +1260,7 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
     player.Play();
     ended.Wait(TimeSpan.FromSeconds(seconds));
     Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), position {player.Position.TotalSeconds:0.00} s");
+    Console.WriteLine($"{samples} audio samples per channel, {sound}");
     return player.Position > TimeSpan.Zero ? 0 : 1;
 }
 

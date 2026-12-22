@@ -443,6 +443,153 @@ public unsafe class MediaFoundationPlayerTests
     }
 
     // Both listeners over the same stretch of time.
+    [MediaPlayerSoundFact]
+    public void TheSoundIsHandedOutAsItPlays()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0 };
+        var formats = new List<AudioFormat>();
+        var times = new List<(TimeSpan At, int Samples)>();
+        var peak = 0.0;
+        var ended = new ManualResetEventSlim();
+        player.AudioFrameDecoded += (in AudioFrame f) =>
+        {
+            lock (times)
+            {
+                formats.Add(f.Format);
+                times.Add((f.Timestamp, f.SampleCount));
+                var bytes = f.Interleaved;
+                if (f.Format.SampleFormat == SampleFormat.F32)
+                {
+                    foreach (var v in MemoryMarshal.Cast<byte, float>(bytes))
+                    {
+                        peak = Math.Max(peak, Math.Abs(v));
+                    }
+                }
+                else
+                {
+                    foreach (var v in MemoryMarshal.Cast<byte, short>(bytes))
+                    {
+                        peak = Math.Max(peak, Math.Abs(v / 32768.0));
+                    }
+                }
+            }
+        };
+        player.StateChanged += (_, change) =>
+        {
+            if (change.Current == PlaybackState.Ended)
+            {
+                ended.Set();
+            }
+        };
+
+        player.Open(Movie(media));
+        player.Play();
+        ended.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+
+        lock (times)
+        {
+            using var scope = new AssertionScope();
+            formats.Should().NotBeEmpty();
+            formats.Distinct().Should().Equal(new AudioFormat(48000, 2, SampleFormat.F32));
+            times.Sum(t => (long)t.Samples).Should().BeInRange(48000 * 18 / 10, 48000 * 22 / 10, "the file holds two seconds");
+            times.Select(t => t.At).Should().BeInAscendingOrder();
+            times.FirstOrDefault().At.Should().BeCloseTo(TimeSpan.Zero, Tolerance);
+            peak.Should().BeInRange(0.3, 0.45, "the tone is 12000 of 32768, and Volume does not reach the frames");
+        }
+    }
+
+    [MediaPlayerSoundFact]
+    public void AfterASeekTheSoundComesFromTheNewPlace()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0 };
+        var times = new List<double>();
+        var ended = new ManualResetEventSlim();
+        player.AudioFrameDecoded += (in AudioFrame f) =>
+        {
+            lock (times)
+            {
+                times.Add(f.Timestamp.TotalSeconds);
+            }
+        };
+        player.StateChanged += (_, change) =>
+        {
+            if (change.Current == PlaybackState.Ended)
+            {
+                ended.Set();
+            }
+        };
+
+        player.Open(Movie(media, seconds: 4));
+        player.Seek(TimeSpan.FromSeconds(3));
+        lock (times)
+        {
+            times.Clear();
+        }
+
+        player.Play();
+        ended.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+
+        lock (times)
+        {
+            times.Should().NotBeEmpty().And.OnlyContain(at => at > 2.7, "the seek went to the third second");
+            times.Max().Should().BeGreaterThan(3.8);
+        }
+    }
+
+    [MediaPlayerSoundFact]
+    public void AnAudioHandlerThatThrowsIsReportedAndPlaybackGoesOn()
+    {
+        using var media = new TestMedia();
+        using var player = new MediaFoundationPlayer { Volume = 0 };
+        var failures = new List<string>();
+        var ended = new ManualResetEventSlim();
+        player.AudioFrameDecoded += (in AudioFrame _) => throw new InvalidOperationException("boom");
+        player.Failed += (_, e) =>
+        {
+            lock (failures)
+            {
+                failures.Add(e.Message);
+            }
+        };
+        player.StateChanged += (_, change) =>
+        {
+            if (change.Current == PlaybackState.Ended)
+            {
+                ended.Set();
+            }
+        };
+
+        player.Open(Movie(media));
+        player.Play();
+
+        ended.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+        lock (failures)
+        {
+            failures.Should().ContainSingle().Which.Should().Contain("boom");
+        }
+    }
+
+    [MediaPlayerSoundFact]
+    public void AnAudioHandlerMayDisposeThePlayer()
+    {
+        using var media = new TestMedia();
+        var player = new MediaFoundationPlayer { Volume = 0 };
+        var disposed = new ManualResetEventSlim();
+        player.AudioFrameDecoded += (in AudioFrame _) =>
+        {
+            player.Dispose();
+            disposed.Set();
+        };
+
+        player.Open(Movie(media));
+        player.Play();
+
+        disposed.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("Dispose must not wait for the thread it runs on");
+        player.State.Should().Be(PlaybackState.Closed);
+    }
+
     private static (double Low, double High) Both(Tone low, Tone high)
     {
         var other = Task.Run(() => high.Amplitude(TimeSpan.FromMilliseconds(500)));

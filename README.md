@@ -707,16 +707,20 @@ frameRate)` or `SetAudioFormat(sampleRate, channels)` (one or two channels) say 
 `MediaToolkitNet.Windows` has Windows-only classes next to the shared capture and recording ones.
 
 **Player** (`MediaFoundationPlayer`) is an `IMediaPlayer` on the Media Foundation Media Engine. Windows plays the sound on the
-default device and the picture comes back as BGRA frames; there is no audio-frame event (the engine hands no sound out) and
-nothing is drawn into a window. What opens is what the codecs installed in Windows decode.
+default device, the picture comes back as BGRA frames and a copy of the sound as PCM; nothing is drawn into a window. What opens is what the codecs installed in Windows decode.
 
 ```csharp
 using var player = new MediaFoundationPlayer { Volume = 0.5 };
 player.VideoFrameDecoded += (in VideoFrame frame) => Show(frame);   // on the player's thread, valid for the call only
+player.AudioFrameDecoded += (in AudioFrame frame) => Analyse(frame); // on a Media Foundation thread, ahead of the sound
 player.StateChanged += (_, e) => Console.WriteLine(e.Current);
 player.Open("movie.mp4");
 player.Play();                                                       // from the end it starts over
 ```
+
+The sound frames are interleaved F32 or S16, taken before `Volume`, and come ahead of being heard (up to about 0.7 s in the
+tests, some already before `Play`): place them by `Timestamp`. A handler that takes long holds up the sound, and one that
+throws is reported through `Failed` and gets no more frames until the next `Open`.
 
 `PlaybackRate` (above zero; a rate Windows cannot play is refused), `Loop` (a looped player never reaches `Ended`) and
 `OutputDevice` (a render endpoint from `WasapiDeviceEnumerator`, `null` for the default) can be set before `Open` or while

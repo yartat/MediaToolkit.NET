@@ -197,7 +197,7 @@ internal unsafe partial interface IMFMediaEngine
     int OnVideoStreamTick(long* presentationTime);
 }
 
-// Declared as far as ApplyStreamSelections; a method nobody calls is there by name alone, to keep the numbering.
+// Declared as far as InsertAudioEffect; a method nobody calls is there by name alone, to keep the numbering.
 [GeneratedComInterface]
 [Guid("83015ead-b1e6-40d0-a98a-37145ffe1ad1")]
 [SupportedOSPlatform("windows")]
@@ -252,6 +252,16 @@ internal unsafe partial interface IMFMediaEngineEx : IMFMediaEngine
     // 58
     [PreserveSig]
     int ApplyStreamSelections();
+
+    [PreserveSig]
+    int IsProtected();
+
+    [PreserveSig]
+    int InsertVideoEffect();
+
+    // 61: IUnknown* effect, BOOL optional
+    [PreserveSig]
+    int InsertAudioEffect(void* effect, int optional);
 }
 
 [GeneratedComInterface]

@@ -310,16 +310,16 @@ internal unsafe partial interface IMFSinkWriterEx : IMFSinkWriter
 internal unsafe partial interface IMFTransform
 {
     [PreserveSig]
-    int GetStreamLimits();
+    int GetStreamLimits(uint* inputMinimum, uint* inputMaximum, uint* outputMinimum, uint* outputMaximum);
 
     [PreserveSig]
-    int GetStreamCount();
+    int GetStreamCount(uint* inputs, uint* outputs);
 
     [PreserveSig]
-    int GetStreamIDs();
+    int GetStreamIDs(uint inputCount, uint* inputs, uint outputCount, uint* outputs);
 
     [PreserveSig]
-    int GetInputStreamInfo();
+    int GetInputStreamInfo(uint streamId, void* info);
 
     [PreserveSig]
     int GetOutputStreamInfo(uint streamId, MfTransform.OutputStreamInfo* info);
@@ -328,22 +328,22 @@ internal unsafe partial interface IMFTransform
     int GetAttributes(void** attributes);
 
     [PreserveSig]
-    int GetInputStreamAttributes();
+    int GetInputStreamAttributes(uint streamId, void** attributes);
 
     [PreserveSig]
-    int GetOutputStreamAttributes();
+    int GetOutputStreamAttributes(uint streamId, void** attributes);
 
     [PreserveSig]
-    int DeleteInputStream();
+    int DeleteInputStream(uint streamId);
 
     [PreserveSig]
-    int AddInputStreams();
+    int AddInputStreams(uint count, uint* streamIds);
 
     [PreserveSig]
-    int GetInputAvailableType();
+    int GetInputAvailableType(uint streamId, uint index, void** mediaType);
 
     [PreserveSig]
-    int GetOutputAvailableType();
+    int GetOutputAvailableType(uint streamId, uint index, void** mediaType);
 
     [PreserveSig]
     int SetInputType(uint streamId, void* mediaType, uint flags);
@@ -352,22 +352,22 @@ internal unsafe partial interface IMFTransform
     int SetOutputType(uint streamId, void* mediaType, uint flags);
 
     [PreserveSig]
-    int GetInputCurrentType();
+    int GetInputCurrentType(uint streamId, void** mediaType);
 
     [PreserveSig]
-    int GetOutputCurrentType();
+    int GetOutputCurrentType(uint streamId, void** mediaType);
 
     [PreserveSig]
-    int GetInputStatus();
+    int GetInputStatus(uint streamId, uint* flags);
 
     [PreserveSig]
-    int GetOutputStatus();
+    int GetOutputStatus(uint* flags);
 
     [PreserveSig]
-    int SetOutputBounds();
+    int SetOutputBounds(long lower, long upper);
 
     [PreserveSig]
-    int ProcessEvent();
+    int ProcessEvent(uint streamId, void* mediaEvent);
 
     [PreserveSig]
     int ProcessMessage(int message, nuint parameter);

@@ -28,8 +28,9 @@ public sealed record MediaFoundationAudioTrack(string? Language);
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="AudioFrameDecoded"/> is never raised: the Media Engine does not give out the sound it plays. Take audio from
-/// the FFmpeg player, or capture it with <see cref="WasapiCapture.ForProcess"/>. Nothing is drawn into a window.
+/// <see cref="AudioFrameDecoded"/> hands out the sound on its way to the device, as interleaved F32 or S16, before
+/// <see cref="Volume"/> is applied and ahead of it being heard: go by the frame's timestamp, not by when it arrives. It is
+/// raised on a Media Foundation thread, and a handler that takes long holds up the sound. Nothing is drawn into a window.
 /// </para>
 /// <para>
 /// Which files open is what the codecs installed in Windows can decode. Frames are raised on a thread of the player's own,
@@ -65,6 +66,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private double _volume = 1.0;
     private double _rate = 1.0;
     private bool _loop;
+    private bool _audioHandlerThrew;
     private MediaDevice? _output;
     private uint[] _audioStreams = [];
     private MediaFoundationAudioTrack[] _audioTracks = [];
@@ -226,10 +228,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     /// <inheritdoc />
     public event VideoFrameHandler? VideoFrameDecoded;
 
-#pragma warning disable CS0067 // The Media Engine plays the sound itself and hands none out; see the class remarks.
     /// <inheritdoc />
     public event AudioFrameHandler? AudioFrameDecoded;
-#pragma warning restore CS0067
 
     /// <inheritdoc />
     public void Open(string uri)
@@ -481,6 +481,49 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
 
         _engine = new ComPtr(engine);
         _media = ComRef<IMFMediaEngineEx>.Borrow(engine).Value;
+
+        InsertAudioTap();
+    }
+
+    // The engine gives no sound out, so an effect of our own stands in its audio path and looks at what passes. It is
+    // optional: a file that will not take it still plays, without the frames. It goes in before the source is set.
+    private void InsertAudioTap()
+    {
+        _audioHandlerThrew = false;
+        var unknown = AudioTapTransform.CreatePointer(DeliverAudio);
+        try
+        {
+            HResult.ThrowIfFailed(_media!.InsertAudioEffect(unknown, 1), "IMFMediaEngineEx::InsertAudioEffect");
+        }
+        finally
+        {
+            Com.Release(unknown);
+        }
+    }
+
+    // On a Media Foundation thread. A handler that threw gets no more sound until the media is opened again.
+    private void DeliverAudio(in AudioFrame frame)
+    {
+        if (AudioFrameDecoded is not { } handler || _disposed || _audioHandlerThrew)
+        {
+            return;
+        }
+
+        var outer = _inCallback;
+        _inCallback = true;
+        try
+        {
+            handler(in frame);
+        }
+        catch (Exception ex)
+        {
+            _audioHandlerThrew = true;
+            SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"an AudioFrameDecoded handler threw: {ex.Message}", 0));
+        }
+        finally
+        {
+            _inCallback = outer;
+        }
     }
 
     private void CreateDevice()

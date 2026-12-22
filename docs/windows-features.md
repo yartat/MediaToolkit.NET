@@ -88,7 +88,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | PCM output (WASAPI) | Shared, exclusive, low latency, position and latency | yes | `WasapiRenderer` |
 | Player (Media Engine) | Files and addresses, pause, seek, volume | partial | `MediaFoundationPlayer`: Windows plays the sound, frames come back as BGRA |
 | Video into a window (EVR, swap chain) | Windows draws the picture | no | the player has no window output; DirectShow `RenderFile` opens its own window |
-| Decoded audio from the player | PCM for processing | no | |
+| Decoded audio from the player | PCM for processing | yes | `AudioFrameDecoded` of `MediaFoundationPlayer`: F32 or S16, before the volume, ahead of being heard |
 | Rate, track and output device choice, loop | Media Engine controls | yes | `PlaybackRate`, `AudioTrack`, `OutputDevice`, `Loop`; audio tracks only, forward rates only; a second output device was never tried |
 | Subtitles (`IMFTimedText`) | Text tracks | no | |
 | Media Session, MFPlay, WinRT `MediaPlayer` | Other Windows players | no | the Media Engine was chosen |
