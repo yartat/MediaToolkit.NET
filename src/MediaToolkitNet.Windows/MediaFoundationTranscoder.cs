@@ -115,7 +115,8 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         AudioJob? Audio,
         IReadOnlyList<CopyJob> Copies,
         TimeSpan Start,
-        TimeSpan? End);
+        TimeSpan? End,
+        string? Subtitles = null);
 
     private Plan Resolve(TranscodeRequest request)
     {
@@ -151,7 +152,25 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             Error("container options are not supported by Media Foundation");
         }
 
-        if (request.Inputs.Count != 1)
+        // A subtitle file to burn in is a second input; the reader never sees it.
+        string? subtitleFile = null;
+        var burning = request.Inputs.Count == 2 && request.Streams.OfType<BurnSubtitles>().Any();
+        if (burning)
+        {
+            subtitleFile = request.Inputs[1];
+            if (!subtitleFile.EndsWith(".srt", StringComparison.OrdinalIgnoreCase) && !subtitleFile.EndsWith(".vtt", StringComparison.OrdinalIgnoreCase))
+            {
+                Error($"Media Foundation burns in a .srt or .vtt file, not {subtitleFile}");
+                subtitleFile = null;
+            }
+            else if (!File.Exists(subtitleFile))
+            {
+                Error($"the subtitle file {subtitleFile} does not exist");
+                subtitleFile = null;
+            }
+        }
+
+        if (!burning && request.Inputs.Count != 1)
         {
             Error(request.Inputs.Count == 0 ? "the request names no input" : "Media Foundation takes one input; combine them first");
             return Done();
@@ -242,6 +261,13 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                     break;
                 case DropStream:
                     break;
+                case BurnSubtitles burn:
+                    if (burn.Source.Input != 1 || burn.Target.Input != 0)
+                    {
+                        Error($"{burn.Source} cannot be burned into {burn.Target}: the subtitle file is input 1 and the video input 0");
+                    }
+
+                    break;
                 case CopyStream copy when Matching(info, copy.Source).FirstOrDefault(s => s.Kind is MediaStreamKind.Video or MediaStreamKind.Audio) is { } found:
                     // An input or a language Media Foundation cannot go by: Pick says which.
                     if (copy.Source.Input != 0 || copy.Source.Language is not null)
@@ -281,6 +307,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             }
         }
 
+        if (subtitleFile is not null && video is null)
+        {
+            Error("subtitles are burned into a video stream that is re-encoded in the same request");
+        }
+
         if (copies.Count(c => c.Kind == MediaStreamKind.Video) + (video is null ? 0 : 1) > 1)
         {
             Error("Media Foundation writes one video stream");
@@ -311,7 +342,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             Error("the request leaves nothing to write");
         }
 
-        return Done(info, video, audio);
+        return Done(info, video, audio) with { Subtitles = subtitleFile };
     }
 
     private static MediaStreamInfo? Pick(MediaInfo info, StreamSource source, MediaStreamKind kind, Action<string> error)
@@ -691,6 +722,9 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         public bool IsVideo { get; } = isVideo;
 
         public bool Done { get; set; }
+
+        /// <summary>Set for re-encoded video that has subtitles burned in.</summary>
+        public SubtitleBurner? Burner { get; set; }
     }
 
     private TranscodeResult Execute(
@@ -710,13 +744,19 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             // Past the largest picture a hardware encoder takes, a software one is used, and reading its pictures back from
             // the card made the job up to twice as slow as keeping them in memory.
             var limit = plan.Video?.Codec == MediaCodec.Hevc ? 8192 : 4096;
-            if (_direct3D && plan.Video is { } picture && Math.Max(picture.Width, picture.Height) > limit)
+            var textures = _direct3D && plan.Subtitles is null;
+            if (_direct3D && plan.Subtitles is not null)
+            {
+                warnings.Add(new TranscodeIssue(TranscodeIssueSeverity.Warning, "subtitles are drawn into pictures in memory, so Direct3D is not used"));
+            }
+
+            if (textures && plan.Video is { } picture && Math.Max(picture.Width, picture.Height) > limit)
             {
                 warnings.Add(new TranscodeIssue(
                     TranscodeIssueSeverity.Warning,
                     $"{picture.Width}x{picture.Height} is past the {limit} that hardware {picture.Codec} encoders take, so the pictures stay in memory"));
             }
-            else if (_direct3D && plan.Video is not null)
+            else if (textures && plan.Video is not null)
             {
                 try
                 {
@@ -772,6 +812,10 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
             {
                 states[(uint)video.Source] = new StreamState(AddVideo(reader.Pointer, writer.Pointer, video, out var encoder), isVideo: true);
                 VideoEncoder = encoder;
+                if (plan.Subtitles is { } file)
+                {
+                    states[(uint)video.Source].Burner = new SubtitleBurner(SubtitleBurner.Parse(file), video.Width, video.Height, StrideOf(reader.Pointer, video));
+                }
             }
 
             if (plan.Audio is { } audio)
@@ -820,6 +864,20 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
 
             writer.Dispose();
             reader.Dispose();
+        }
+    }
+
+    // The row length of the pictures the reader now hands out; the picture's width when the type does not say.
+    private static int StrideOf(void* reader, VideoJob job)
+    {
+        HResult.ThrowIfFailed(Mf.GetCurrentMediaType(reader, (uint)job.Source, out var current), "IMFSourceReader::GetCurrentMediaType");
+        try
+        {
+            return Mf.GetUint32(current, WinGuids.DefaultStride, out var stride) >= 0 && (int)stride > 0 ? (int)stride : job.Width;
+        }
+        finally
+        {
+            Com.Release(current);
         }
     }
 
@@ -921,6 +979,7 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
                 }
                 else
                 {
+                    state.Burner?.Apply(sample, TimeSpan.FromTicks(time));
                     HResult.ThrowIfFailed(Mf.SetSampleTime(sample, shifted), "IMFSample::SetSampleTime");
                     HResult.ThrowIfFailed(Mf.WriteSample(writer, state.WriterIndex, sample), "IMFSinkWriter::WriteSample");
                 }

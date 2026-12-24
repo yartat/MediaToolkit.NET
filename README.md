@@ -794,6 +794,11 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Burning subtitles in.** `MediaFoundationTranscoder` draws a `.srt` or `.vtt` file into the picture: give it the file as a second
+input and `OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video))` beside a
+re-encoded video stream. The text is plain, white with a dark outline, centred in the bottom of the frame, in any language Segoe UI
+has; styles and positions are dropped. Subtitles inside the input are still not read, and a trim keeps each cue where it was.
+
 **Mixing sound.** `MediaFoundationAudioMixer` adds several inputs, each in its own format, into one stream of the format
 you ask for (F32 or S16). Inputs have a volume and a mute of their own, changed while it runs; an input in another rate or
 channel count goes through the Audio Resampler. Mixed blocks are raised on the thread that pushed, so they can go straight to a recorder.
