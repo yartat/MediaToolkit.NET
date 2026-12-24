@@ -76,7 +76,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | HDR to SDR tone mapping | Range conversion | no | |
 | Resampling and channel mapping (Resampler DSP) | PCM conversion | yes | `MediaFoundationAudioConverter` (U8, S16, S32, F32 interleaved; no F64 or planar), and the transcoder and `AUTOCONVERTPCM` |
 | Your own MFT (`IMFTransform`) | Filters and effects inside Media Foundation | no | |
-| Audio mixing (AudioGraph, XAudio2) | Several streams, effects, submixes | no | |
+| Audio mixing (AudioGraph, XAudio2) | Several streams, effects, submixes | partial | `MediaFoundationAudioMixer`: several inputs into one with volume and mute; no effects, no submixes, no output to a device |
 | Video composition (D3D11 video processor, Direct2D) | Layers and image filters | no | |
 | Editing (`Windows.Media.Editing`) | Join, trim, overlay | no | |
 | Spatial sound (`ISpatialAudioClient`) | Objects in 3D, Windows Sonic, Atmos | no | |

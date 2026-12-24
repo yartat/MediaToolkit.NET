@@ -794,6 +794,20 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Mixing sound.** `MediaFoundationAudioMixer` adds several inputs, each in its own format, into one stream of the format
+you ask for (F32 or S16). Inputs have a volume and a mute of their own, changed while it runs; an input in another rate or
+channel count goes through the Audio Resampler. Mixed blocks are raised on the thread that pushed, so they can go straight to a recorder.
+
+```csharp
+using var mixer = new MediaFoundationAudioMixer(new AudioFormat(48000, 2, SampleFormat.S16));
+var music = mixer.AddInput(new AudioFormat(44100, 2, SampleFormat.S16), volume: 0.4);
+var voice = mixer.AddInput(new AudioFormat(48000, 1, SampleFormat.F32));
+mixer.FrameMixed += (in AudioFrame block) => recorder.WriteAudio(stream, in block);
+mixer.Push(music, in musicBlock);
+mixer.Push(voice, in voiceBlock);
+mixer.EndOfStream();
+```
+
 **MIDI.** `MidiOutput` and `MidiInput` are the WinMM ports: `GetDevices()` lists them, `MidiOutput.Send` takes a
 `MidiMessage` (`NoteOn`, `NoteOff`, `ControlChange`, `ProgramChange`), `SendSysEx` a whole system exclusive message and `Reset`
 silences every note. Windows has a synthesiser of its own on every installation ("Microsoft GS Wavetable Synth"). `MidiInput`

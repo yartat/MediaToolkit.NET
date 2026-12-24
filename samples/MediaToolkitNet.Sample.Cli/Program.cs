@@ -48,6 +48,8 @@ static int Usage()
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
           wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
                                        seconds in each mode and plays a quiet tone in each (Windows only)
+          mf-mix [seconds]             mix a 440 Hz tone at full volume and a 1000 Hz tone at half, in different formats, and
+                                       measure what is in the result (Windows only)
           midi [devices|play [port]|listen <port> [seconds]]
                                        list the MIDI ports, play a short tune on an output, or print what an input receives
                                        (Windows only)
@@ -113,6 +115,7 @@ static int Run(string[] args)
             "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "mf-mix" => MixTones(Seconds(args, 1, 1)),
             "midi" => Midi(args),
             "mic-effects" => MicrophoneEffects(),
             "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
@@ -1057,6 +1060,82 @@ static int CaptureScreenWithGStreamer(int seconds, string[] args)
     capture.Stop();
     Console.WriteLine($"{frames} frames in {seconds} s");
     return frames > 0 ? 0 : 1;
+}
+
+static unsafe int MixTones(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("The Media Foundation mixer is Windows only.");
+        return 2;
+    }
+
+    const int Rate = 48000;
+    var output = new AudioFormat(Rate, 2, SampleFormat.S16);
+    var tones = new[] { (Hz: 440.0, Volume: 1.0, Format: new AudioFormat(Rate, 1, SampleFormat.F32)), (Hz: 1000.0, Volume: 0.5, Format: new AudioFormat(22050, 1, SampleFormat.S16)) };
+    var mixed = new List<float>();
+    using var mixer = new MediaToolkitNet.Windows.MediaFoundationAudioMixer(output);
+    mixer.FrameMixed += (in AudioFrame frame) =>
+    {
+        var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(frame.Interleaved);
+        for (var i = 0; i < frame.SampleCount; i++)
+        {
+            mixed.Add(samples[i * 2] / 32768f);
+        }
+    };
+
+    var ids = new int[tones.Length];
+    for (var t = 0; t < tones.Length; t++)
+    {
+        ids[t] = mixer.AddInput(tones[t].Format, tones[t].Volume);
+    }
+    for (var n = 0; n < seconds * 100; n++)
+    {
+        for (var t = 0; t < tones.Length; t++)
+        {
+            var format = tones[t].Format;
+            var block = format.SampleRate / 100;
+            var data = new byte[block * format.BlockAlign];
+            for (var i = 0; i < block; i++)
+            {
+                var value = 0.5 * Math.Sin(2 * Math.PI * tones[t].Hz * (((long)n * block) + i) / format.SampleRate);
+                if (format.SampleFormat == SampleFormat.F32)
+                {
+                    BitConverter.TryWriteBytes(data.AsSpan(i * 4), (float)value);
+                }
+                else
+                {
+                    BitConverter.TryWriteBytes(data.AsSpan(i * 2), (short)(value * 32767));
+                }
+            }
+
+            fixed (byte* p = data)
+            {
+                mixer.Push(ids[t], new AudioFrame(format, TimeSpan.FromSeconds(n / 100.0), block, p));
+            }
+        }
+    }
+
+    mixer.EndOfStream();
+    double Level(double hz)
+    {
+        double re = 0, im = 0;
+        var from = mixed.Count / 4;
+        var to = mixed.Count * 3 / 4;
+        for (var n = from; n < to; n++)
+        {
+            re += mixed[n] * Math.Cos(2 * Math.PI * hz * n / Rate);
+            im += mixed[n] * Math.Sin(2 * Math.PI * hz * n / Rate);
+        }
+
+        return 2 * Math.Sqrt((re * re) + (im * im)) / (to - from);
+    }
+
+    Console.WriteLine($"{mixed.Count} samples in {output}");
+    Console.WriteLine($"  440 Hz {Level(440):0.000} (expected 0.500)");
+    Console.WriteLine($" 1000 Hz {Level(1000):0.000} (expected 0.250)");
+    Console.WriteLine($"  700 Hz {Level(700):0.000} (expected 0)");
+    return Math.Abs(Level(440) - 0.5) < 0.02 && Math.Abs(Level(1000) - 0.25) < 0.02 && Level(700) < 0.01 ? 0 : 1;
 }
 
 static int Midi(string[] args)
