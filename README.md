@@ -794,6 +794,16 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Video into a window.** Set `VideoWindowHandle` of `MediaFoundationPlayer` to a window of your own process before `Open`.
+The picture fills it, keeps its shape between black bars and follows its size; `VideoFrameDecoded` is still raised. A
+paused picture is stretched when the window is resized, until a new frame comes. Subtitles are not drawn into it.
+
+```csharp
+player.VideoWindowHandle = (nuint)form.Handle;
+player.Open("movie.mp4");
+player.Play();
+```
+
 **Subtitles of the Media Foundation player.** `SubtitleTracks` lists the text tracks, `AddSubtitles` adds a SubRip, WebVTT or
 TTML file, `SubtitleTrack` chooses one (none is shown until then) and `SubtitlesChanged` gives the text that should be on the
 screen, an empty list when it should be cleared. Nothing is drawn into the picture. Tracks inside an MKV file are listed;

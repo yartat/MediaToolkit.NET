@@ -101,6 +101,10 @@ public static unsafe partial class Wgc
     [LibraryImport("user32.dll")]
     public static partial int IsWindow(nint hwnd);
 
+    /// <summary><c>BOOL GetClientRect(HWND, LPRECT)</c></summary>
+    [LibraryImport("user32.dll")]
+    public static partial int GetClientRect(nint hwnd, int* rectangle);
+
     /// <summary><c>BOOL IsWindowVisible(HWND)</c></summary>
     [LibraryImport("user32.dll")]
     public static partial int IsWindowVisible(nint hwnd);

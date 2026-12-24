@@ -52,7 +52,7 @@ static int Usage()
                                        (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -1242,7 +1242,11 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
 
     string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
 
-    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer { Loop = args.Contains("--loop") };
+    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer
+    {
+        Loop = args.Contains("--loop"),
+        VideoWindowHandle = args.Contains("--window") ? OpenWindow() : 0,
+    };
     if (Option("--rate") is { } rate)
     {
         player.PlaybackRate = double.Parse(rate, System.Globalization.CultureInfo.InvariantCulture);
@@ -1320,6 +1324,32 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
     Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), position {player.Position.TotalSeconds:0.00} s");
     Console.WriteLine($"{samples} audio samples per channel, {sound}");
     return player.Position > TimeSpan.Zero ? 0 : 1;
+}
+
+// A plain window on a thread that answers its messages; closing it leaves the playback going.
+static nuint OpenWindow()
+{
+    var opened = new TaskCompletionSource<nint>();
+    new Thread(() =>
+    {
+        // WS_OVERLAPPEDWINDOW | WS_VISIBLE, and SS_BLACKRECT so that it is not empty before the first picture.
+        opened.SetResult(CreateWindowExW(0, "STATIC", "MediaToolkitNet player", 0x10CF0004, 100, 100, 960, 540, 0, 0, 0, 0));
+        while (GetMessageW(out var message, 0, 0, 0) > 0)
+        {
+            DispatchMessageW(ref message);
+        }
+    })
+    { IsBackground = true }.Start();
+    return (nuint)opened.Task.Result;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern nint CreateWindowExW(uint extendedStyle, string className, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint parameter);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetMessageW(out WindowMessage message, nint window, uint min, uint max);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern nint DispatchMessageW(ref WindowMessage message);
 }
 
 static int PlayWithGStreamer(string source, int seconds, string[] args)
@@ -1514,3 +1544,7 @@ static int RunGStreamerPipeline(string pipeline, int seconds)
     graph.Stop();
     return 0;
 }
+
+// MSG, of which only the size matters here.
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 48)]
+internal struct WindowMessage;

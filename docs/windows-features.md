@@ -87,7 +87,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 |---|---|---|---|
 | PCM output (WASAPI) | Shared, exclusive, low latency, position and latency | yes | `WasapiRenderer` |
 | Player (Media Engine) | Files and addresses, pause, seek, volume | partial | `MediaFoundationPlayer`: Windows plays the sound, frames come back as BGRA |
-| Video into a window (EVR, swap chain) | Windows draws the picture | no | the player has no window output; DirectShow `RenderFile` opens its own window |
+| Video into a window (EVR, swap chain) | Windows draws the picture | partial | `MediaFoundationPlayer.VideoWindowHandle`, a swap chain of its own; windows of the same process only; no HDR, subtitles not drawn |
 | Decoded audio from the player | PCM for processing | yes | `AudioFrameDecoded` of `MediaFoundationPlayer`: F32 or S16, before the volume, ahead of being heard |
 | Rate, track and output device choice, loop | Media Engine controls | yes | `PlaybackRate`, `AudioTrack`, `OutputDevice`, `Loop`; audio tracks only, forward rates only; a second output device was never tried |
 | Subtitles (`IMFTimedText`) | Text tracks | partial | `SubtitleTracks`, `AddSubtitles` (SubRip, WebVTT, TTML), `SubtitleTrack`, `SubtitlesChanged` with the text; tracks inside MKV, not MP4; no styles or positions, nothing drawn |

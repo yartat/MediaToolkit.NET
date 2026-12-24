@@ -30,7 +30,8 @@ public sealed record MediaFoundationAudioTrack(string? Language);
 /// <para>
 /// <see cref="AudioFrameDecoded"/> hands out the sound on its way to the device, as interleaved F32 or S16, before
 /// <see cref="Volume"/> is applied and ahead of it being heard: go by the frame's timestamp, not by when it arrives. It is
-/// raised on a Media Foundation thread, and a handler that takes long holds up the sound. Nothing is drawn into a window.
+/// raised on a Media Foundation thread, and a handler that takes long holds up the sound. With
+/// <see cref="VideoWindowHandle"/> the picture is drawn into a window as well.
 /// </para>
 /// <para>
 /// Which files open is what the codecs installed in Windows can decode. Frames are raised on a thread of the player's own,
@@ -72,6 +73,9 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
     private MediaFoundationAudioTrack[] _audioTracks = [];
     private int _width;
     private int _height;
+    private ComRef<IDXGISwapChain> _swapChain;
+    private nint _window;
+    private (int Width, int Height) _windowSize;
     private bool _opening;
     private bool _disposed;
 
@@ -178,6 +182,13 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         }
     }
 
+    /// <summary>
+    /// A window to draw the picture into, as an <c>HWND</c>, or zero (the default) for none. It fills the client area, keeps
+    /// its shape between black bars and follows the size while frames come: a paused picture is stretched.
+    /// <see cref="VideoFrameDecoded"/> is raised as without a window. Set it before <see cref="Open"/>.
+    /// </summary>
+    public nuint VideoWindowHandle { get; set; }
+
     /// <summary>The audio tracks of the open media, empty when nothing is open.</summary>
     public IReadOnlyList<MediaFoundationAudioTrack> AudioTracks => _audioTracks;
 
@@ -243,6 +254,11 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         if (!isAddress && !File.Exists(location))
         {
             throw new MediaToolkitNetException(BackendName, $"could not open {uri}: there is no such file", 0);
+        }
+
+        if (VideoWindowHandle != 0 && Wgc.IsWindow((nint)VideoWindowHandle) == 0)
+        {
+            throw new MediaToolkitNetException(BackendName, $"could not open {uri}: {VideoWindowHandle} is not a window", 0);
         }
 
         Ole32.Initialize();
@@ -602,6 +618,10 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         description[8] = 0;
         description[9] = Dxgi.CpuAccessRead;
         _staging = CreateTexture(description);
+        if (VideoWindowHandle != 0)
+        {
+            CreateSwapChain((nint)VideoWindowHandle);
+        }
 
         _stopPump = new CancellationTokenSource();
         var token = _stopPump.Token;
@@ -628,6 +648,12 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
             {
                 long time;
                 var due = _media!.OnVideoStreamTick(&time) == HResult.Ok;
+                // A window shows what is due in every state, so that a seek while paused is seen.
+                if (due && _window != 0)
+                {
+                    Draw();
+                }
+
                 if (due && State == PlaybackState.Playing)
                 {
                     Deliver(new TimeSpan(time), token);
@@ -641,6 +667,59 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         catch (Exception ex)
         {
             SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"reading a video frame failed: {ex.Message}", 0));
+        }
+    }
+
+    private void CreateSwapChain(nint window)
+    {
+        var iid = typeof(IDXGIFactory2).GUID;
+        void* factory;
+        HResult.ThrowIfFailed(Dxgi.CreateDXGIFactory1(&iid, &factory), "CreateDXGIFactory1");
+        using var held = ComRef<IDXGIFactory2>.Adopt(factory);
+
+        // DXGI_SWAP_CHAIN_DESC1: Width, Height (the window's), Format, Stereo, SampleDesc.Count, .Quality, BufferUsage
+        // (render target), BufferCount, Scaling (stretch), SwapEffect (flip discard), AlphaMode, Flags.
+        var description = stackalloc uint[12] { 0, 0, Dxgi.FormatB8G8R8A8, 0, 1, 0, 0x20, 2, 0, 4, 0, 0 };
+        void* chain;
+        HResult.ThrowIfFailed(
+            held.Value.CreateSwapChainForHwnd(_device.Pointer, window, description, null, null, &chain),
+            "IDXGIFactory2::CreateSwapChainForHwnd, drawing into the window (it has to be of this process)");
+        _swapChain = ComRef<IDXGISwapChain>.Adopt(chain);
+        _window = window;
+        _windowSize = default;
+    }
+
+    // On the frame thread. A window that is gone or cannot be drawn into is left alone: playback does not depend on it.
+    private void Draw()
+    {
+        var client = stackalloc int[4];
+        if (Wgc.GetClientRect(_window, client) == 0 || client[2] <= 0 || client[3] <= 0)
+        {
+            return;
+        }
+
+        if (_windowSize != (client[2], client[3]))
+        {
+            if (HResult.Failed(_swapChain.Value.ResizeBuffers(0, (uint)client[2], (uint)client[3], 0, 0)))
+            {
+                return;
+            }
+
+            _windowSize = (client[2], client[3]);
+        }
+
+        var iid = typeof(ID3D11Texture2D).GUID;
+        void* surface;
+        if (HResult.Failed(_swapChain.Value.GetBuffer(0, &iid, &surface)))
+        {
+            return;
+        }
+
+        using var buffer = ComRef<ID3D11Texture2D>.Adopt(surface);
+        var black = 0xFF000000u; // MFARGB
+        if (HResult.Succeeded(_media!.TransferVideoFrame(buffer.Pointer, null, client, &black)))
+        {
+            _ = _swapChain.Value.Present(0, 0);
         }
     }
 
@@ -759,6 +838,9 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
             _notify = null;
         }
 
+        _swapChain.Dispose();
+        _swapChain = default;
+        _window = 0;
         _staging.Dispose();
         _target.Dispose();
         _manager.Dispose();

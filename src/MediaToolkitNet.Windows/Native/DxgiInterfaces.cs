@@ -66,6 +66,46 @@ internal unsafe partial interface IDXGIFactory1 : IDXGIFactory
 }
 
 [GeneratedComInterface]
+[Guid("50c83a1c-e072-4c48-87b0-3630fa36a6d0")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IDXGIFactory2 : IDXGIFactory1
+{
+    [PreserveSig]
+    int IsWindowedStereoEnabled();
+
+    [PreserveSig]
+    int CreateSwapChainForHwnd(void* device, nint window, uint* description, void* fullscreen, void* output, void** swapChain);
+}
+
+// Derives from IDXGIDeviceSubObject, whose one method is GetDevice, and is declared as far as ResizeBuffers.
+[GeneratedComInterface]
+[Guid("310d36a0-d2e7-4c0a-aa04-6a9d23b8886a")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IDXGISwapChain : IDXGIObject
+{
+    [PreserveSig]
+    int GetDevice();
+
+    [PreserveSig]
+    int Present(uint syncInterval, uint flags);
+
+    [PreserveSig]
+    int GetBuffer(uint buffer, Guid* iid, void** surface);
+
+    [PreserveSig]
+    int SetFullscreenState();
+
+    [PreserveSig]
+    int GetFullscreenState();
+
+    [PreserveSig]
+    int GetDesc();
+
+    [PreserveSig]
+    int ResizeBuffers(uint bufferCount, uint width, uint height, uint format, uint flags);
+}
+
+[GeneratedComInterface]
 [Guid("2411e7e1-12ac-4ccf-bd14-9798e8534dc0")]
 [SupportedOSPlatform("windows")]
 internal unsafe partial interface IDXGIAdapter : IDXGIObject
