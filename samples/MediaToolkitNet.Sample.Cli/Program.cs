@@ -57,7 +57,7 @@ static int Usage()
                                        (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] [--gain G] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -1399,6 +1399,29 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
         Loop = args.Contains("--loop"),
         VideoWindowHandle = args.Contains("--window") ? OpenWindow() : 0,
     };
+    if (Option("--gain") is { } gain)
+    {
+        // A filter of ours inside the engine's audio path: every sample is multiplied before it is heard.
+        var factor = float.Parse(gain, System.Globalization.CultureInfo.InvariantCulture);
+        player.AudioFilter = (in AudioFormat format, TimeSpan _, Span<byte> block) =>
+        {
+            if (format.SampleFormat == SampleFormat.F32)
+            {
+                foreach (ref var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(block))
+                {
+                    v *= factor;
+                }
+            }
+            else
+            {
+                foreach (ref var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(block))
+                {
+                    v = (short)Math.Clamp(v * factor, short.MinValue, short.MaxValue);
+                }
+            }
+        };
+    }
+
     if (Option("--rate") is { } rate)
     {
         player.PlaybackRate = double.Parse(rate, System.Globalization.CultureInfo.InvariantCulture);

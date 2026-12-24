@@ -27,6 +27,9 @@ tracks only; tried with one output device.
 ADDED: MediaFoundationPlayer raises AudioFrameDecoded with the sound as PCM (F32 or S16), before Volume and ahead of it
 being heard.
 
+ADDED: MediaFoundationPlayer.AudioFilter (change the sound in place inside the engine's audio path, in a transform Media Foundation calls).
+Audio only; set before Open. Measured in the handed-out frames and in the sound that reaches Windows.
+
 ADDED: Media Foundation transcoder burns in a .srt or .vtt file given as a second input (plain text, white with an outline).
 Subtitles inside the input are still not read. Direct3D transcoding is not used for such a job.
 

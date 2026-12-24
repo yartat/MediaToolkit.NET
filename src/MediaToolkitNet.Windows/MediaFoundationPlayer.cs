@@ -68,6 +68,7 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
     private double _rate = 1.0;
     private bool _loop;
     private bool _audioHandlerThrew;
+    private bool _audioFilterThrew;
     private MediaDevice? _output;
     private uint[] _audioStreams = [];
     private MediaFoundationAudioTrack[] _audioTracks = [];
@@ -241,6 +242,15 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
 
     /// <inheritdoc />
     public event AudioFrameHandler? AudioFrameDecoded;
+
+    /// <summary>
+    /// Changes the sound before it is handed out by <see cref="AudioFrameDecoded"/> and sent to the device: the handler gets each block
+    /// as interleaved F32 or S16 and edits it where it is. It runs inside a transform of the engine's audio path, which Media
+    /// Foundation calls on its own threads, ahead of the clock by what the engine has buffered, so a filter that is set while playing
+    /// applies a moment later. A handler that throws is reported once through <see cref="Failed"/> and is not called again until the
+    /// media is opened; the sound goes on unchanged.
+    /// </summary>
+    public AudioFilterHandler? AudioFilter { get; set; }
 
     /// <inheritdoc />
     public void Open(string uri)
@@ -507,7 +517,8 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
     private void InsertAudioTap()
     {
         _audioHandlerThrew = false;
-        var unknown = AudioTapTransform.CreatePointer(DeliverAudio);
+        _audioFilterThrew = false;
+        var unknown = AudioTapTransform.CreatePointer(FilterAudio, DeliverAudio);
         try
         {
             HResult.ThrowIfFailed(_media!.InsertAudioEffect(unknown, 1), "IMFMediaEngineEx::InsertAudioEffect");
@@ -515,6 +526,25 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         finally
         {
             Com.Release(unknown);
+        }
+    }
+
+    // On a Media Foundation thread. A filter that threw is not called again until the media is opened.
+    private void FilterAudio(in AudioFormat format, TimeSpan timestamp, Span<byte> samples)
+    {
+        if (AudioFilter is not { } filter || _disposed || _audioFilterThrew)
+        {
+            return;
+        }
+
+        try
+        {
+            filter(in format, timestamp, samples);
+        }
+        catch (Exception ex)
+        {
+            _audioFilterThrew = true;
+            SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"the AudioFilter threw: {ex.Message}", 0));
         }
     }
 

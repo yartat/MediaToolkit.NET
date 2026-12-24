@@ -36,11 +36,16 @@ internal sealed unsafe partial class AudioTapTransform : IMFTransform
 
     private readonly Lock _gate = new();
     private readonly AudioFrameHandler _handler;
+    private readonly AudioFilterHandler _filter;
     private AudioFormat _format;
     private void* _inputType;
     private void* _held;
 
-    private AudioTapTransform(AudioFrameHandler handler) => _handler = handler;
+    private AudioTapTransform(AudioFilterHandler filter, AudioFrameHandler handler)
+    {
+        _filter = filter;
+        _handler = handler;
+    }
 
     // The last reference Media Foundation lets go of leaves this to the collector, with whatever it still holds.
     ~AudioTapTransform()
@@ -50,8 +55,8 @@ internal sealed unsafe partial class AudioTapTransform : IMFTransform
     }
 
     /// <summary>A new tap as an <c>IUnknown</c> pointer, which the caller releases.</summary>
-    public static void* CreatePointer(AudioFrameHandler handler) =>
-        (void*)Wrappers.GetOrCreateComInterfaceForObject(new AudioTapTransform(handler), CreateComInterfaceFlags.None);
+    public static void* CreatePointer(AudioFilterHandler filter, AudioFrameHandler handler) =>
+        (void*)Wrappers.GetOrCreateComInterfaceForObject(new AudioTapTransform(filter, handler), CreateComInterfaceFlags.None);
 
     public int GetStreamLimits(uint* inputMinimum, uint* inputMaximum, uint* outputMinimum, uint* outputMaximum)
     {
@@ -263,6 +268,7 @@ internal sealed unsafe partial class AudioTapTransform : IMFTransform
             if (samples > 0)
             {
                 _ = Mf.GetSampleTime(sample, out var time);
+                _filter(in format, new TimeSpan(time), new Span<byte>(data, samples * format.Channels * format.SampleFormat.BytesPerSample()));
                 var frame = new AudioFrame(format, new TimeSpan(time), samples, data);
                 _handler(in frame);
             }

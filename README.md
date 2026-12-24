@@ -794,6 +794,18 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**Your own audio filter in the player.** `MediaFoundationPlayer.AudioFilter` runs code of yours on every block of sound inside a
+transform that Media Foundation calls in the engine's audio path, before `AudioFrameDecoded` and before the device. The handler gets
+the format (interleaved F32 or S16), the time and the bytes to change in place.
+
+```csharp
+player.AudioFilter = (in AudioFormat format, TimeSpan time, Span<byte> block) =>
+{
+    foreach (ref var v in MemoryMarshal.Cast<byte, short>(block)) v = (short)(v / 2);   // assumes S16
+};
+player.Open("movie.mp4");   // set it before Open: a short file is through the transform before a later change could reach it
+```
+
 **Burning subtitles in.** `MediaFoundationTranscoder` draws a `.srt` or `.vtt` file into the picture: give it the file as a second
 input and `OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video))` beside a
 re-encoded video stream. The text is plain, white with a dark outline, centred in the bottom of the frame, in any language Segoe UI
