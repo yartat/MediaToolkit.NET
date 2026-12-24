@@ -27,6 +27,9 @@ tracks only; tried with one output device.
 ADDED: MediaFoundationPlayer raises AudioFrameDecoded with the sound as PCM (F32 or S16), before Volume and ahead of it
 being heard.
 
+ADDED: MidiOutput and MidiInput (WinMM ports) and MidiMessage. Output is heard in a test on Windows' own synthesiser.
+Input has not received a message here (no input port on the test machine). No system exclusive input.
+
 ADDED: MediaFoundationPlayer.VideoWindowHandle draws the picture into a window of the same process, keeping its shape.
 VideoFrameDecoded is still raised. Subtitles are not drawn into the window.
 

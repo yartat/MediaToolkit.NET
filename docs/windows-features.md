@@ -20,7 +20,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Stream categories and raw mode | Choose the system's processing, or bypass it | yes | `WasapiStreamOptions`; `Communications` was seen to turn the capture effects on; the sound is not measured |
 | Capture effects (`IAudioEffectsManager`, AEC control, Voice Capture DSP) | Echo and noise suppression, the AEC reference device | partial | `GetEffects`, `SetEffect` and `SetEchoReference` of `WasapiCapture` (Windows 11); no notifications of changes, no Voice Capture DSP; no switchable effect was found to try |
 | Device clock position of capture | Timestamps to synchronise with video | yes | `PacketClockTime`, `PacketDevicePosition` and `PacketDiscontinuity` of `WasapiCapture`; process loopback gives no position |
-| MIDI (WinMM, WinRT, Windows MIDI Services) | Musical messages in and out | no | |
+| MIDI (WinMM, WinRT, Windows MIDI Services) | Musical messages in and out | partial | WinMM only: `MidiOutput` (messages, system exclusive, reset) heard on the Windows synthesiser; `MidiInput` never received a message here, no system exclusive input |
 
 ## Camera capture
 

@@ -794,6 +794,20 @@ default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
 
+**MIDI.** `MidiOutput` and `MidiInput` are the WinMM ports: `GetDevices()` lists them, `MidiOutput.Send` takes a
+`MidiMessage` (`NoteOn`, `NoteOff`, `ControlChange`, `ProgramChange`), `SendSysEx` a whole system exclusive message and `Reset`
+silences every note. Windows has a synthesiser of its own on every installation ("Microsoft GS Wavetable Synth"). `MidiInput`
+raises `MessageReceived` with the time the driver gave each message, on a thread of its own, so a handler may be slow or may
+dispose the port; system exclusive messages are not received.
+
+```csharp
+using var port = new MidiOutput();               // the port Windows chose
+port.Send(MidiMessage.ProgramChange(0, 0));      // piano
+port.Send(MidiMessage.NoteOn(0, 60, 90));        // middle C
+Thread.Sleep(500);
+port.Send(MidiMessage.NoteOff(0, 60));
+```
+
 **Video into a window.** Set `VideoWindowHandle` of `MediaFoundationPlayer` to a window of your own process before `Open`.
 The picture fills it, keeps its shape between black bars and follows its size; `VideoFrameDecoded` is still raised. A
 paused picture is stretched when the window is resized, until a new frame comes. Subtitles are not drawn into it.

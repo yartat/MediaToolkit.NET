@@ -664,7 +664,7 @@ public unsafe class MediaFoundationPlayerTests
     }
 
     /// <summary>Captures what this process plays and measures one frequency in it.</summary>
-    private sealed class Tone : IDisposable
+    internal sealed class Tone : IDisposable
     {
         private readonly WasapiCapture _capture;
         private readonly List<float> _samples = [];

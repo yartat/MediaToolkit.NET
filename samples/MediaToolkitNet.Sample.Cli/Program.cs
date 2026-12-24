@@ -48,6 +48,9 @@ static int Usage()
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
           wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
                                        seconds in each mode and plays a quiet tone in each (Windows only)
+          midi [devices|play [port]|listen <port> [seconds]]
+                                       list the MIDI ports, play a short tune on an output, or print what an input receives
+                                       (Windows only)
           mic-effects                  the echo, noise and other effects on the default microphone, plain and for communications
                                        (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
@@ -110,6 +113,7 @@ static int Run(string[] args)
             "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "midi" => Midi(args),
             "mic-effects" => MicrophoneEffects(),
             "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
             "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
@@ -1053,6 +1057,75 @@ static int CaptureScreenWithGStreamer(int seconds, string[] args)
     capture.Stop();
     Console.WriteLine($"{frames} frames in {seconds} s");
     return frames > 0 ? 0 : 1;
+}
+
+static int Midi(string[] args)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("The WinMM MIDI ports are Windows only.");
+        return 2;
+    }
+
+    var outputs = MediaToolkitNet.Windows.MidiOutput.GetDevices();
+    var inputs = MediaToolkitNet.Windows.MidiInput.GetDevices();
+    switch (args.Length > 1 ? args[1] : "devices")
+    {
+        case "devices":
+            foreach (var d in outputs)
+            {
+                Console.WriteLine($"out {d.Index}: {d.Name}");
+            }
+
+            foreach (var d in inputs)
+            {
+                Console.WriteLine($"in  {d.Index}: {d.Name}");
+            }
+
+            return outputs.Count + inputs.Count > 0 ? 0 : 1;
+        case "play":
+            using (var output = new MediaToolkitNet.Windows.MidiOutput(args.Length > 2 ? outputs[int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture)] : null))
+            {
+                // A C major arpeggio on piano, then a chord.
+                output.Send(MediaToolkitNet.Windows.MidiMessage.ProgramChange(0, 0));
+                foreach (var note in new[] { 60, 64, 67, 72 })
+                {
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOn(0, note, 90));
+                    Thread.Sleep(250);
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOff(0, note));
+                }
+
+                foreach (var note in new[] { 60, 64, 67 })
+                {
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOn(0, note, 80));
+                }
+
+                Thread.Sleep(800);
+                output.Reset();
+            }
+
+            return 0;
+        case "listen":
+            var port = inputs.FirstOrDefault(d => d.Index == int.Parse(Argument(args, 2, "input port number"), System.Globalization.CultureInfo.InvariantCulture))
+                ?? throw new ArgumentException("no such input port; see 'midi devices'");
+            using (var input = new MediaToolkitNet.Windows.MidiInput(port))
+            {
+                var count = 0;
+                input.MessageReceived += (_, m) =>
+                {
+                    Interlocked.Increment(ref count);
+                    Console.WriteLine($"{m.Timestamp.TotalSeconds,7:0.000} s  {m.Message.Status:X2} {m.Message.Data1:X2} {m.Message.Data2:X2}  kind {m.Message.Kind:X2} channel {m.Message.Channel?.ToString() ?? "-"}");
+                };
+                input.Start();
+                Thread.Sleep(TimeSpan.FromSeconds(Seconds(args, 3, 10)));
+                Console.WriteLine($"{count} messages");
+                return count > 0 ? 0 : 1;
+            }
+
+        default:
+            Console.Error.WriteLine("midi: devices, play [port] or listen <port> [seconds]");
+            return 2;
+    }
 }
 
 static int MicrophoneEffects()
