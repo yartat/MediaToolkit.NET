@@ -43,6 +43,12 @@ public sealed class MediaPlayerAndFFmpegFactAttribute : FactAttribute
     public MediaPlayerAndFFmpegFactAttribute() => Skip = new MediaPlayerFactAttribute().Skip ?? FFmpegEnvironment.SkipReason;
 }
 
+/// <summary>A media player fact that reads the picture from a window, so the session has to be able to capture one.</summary>
+public sealed class MediaPlayerWindowFactAttribute : FactAttribute
+{
+    /// <summary>Initializes a new instance of the <see cref="MediaPlayerWindowFactAttribute"/> class.</summary>
+    public MediaPlayerWindowFactAttribute() => Skip = new MediaPlayerFactAttribute().Skip ?? new GraphicsCaptureFactAttribute().Skip;
+}
 /// <summary>A media player fact that also needs an audio output: without one the engine plays no sound to be heard.</summary>
 public sealed class MediaPlayerSoundFactAttribute : FactAttribute
 {
@@ -302,7 +308,7 @@ public unsafe class MediaFoundationPlayerTests
         (chosen == "windows").Should().Be(!another, $"'{chosen}' was chosen and the Windows player comes after every other");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void TheRateSetIsTheRateTheMediaPlaysAt()
     {
         using var media = new TestMedia();
@@ -325,7 +331,7 @@ public unsafe class MediaFoundationPlayerTests
         clock.Elapsed.TotalSeconds.Should().BeInRange(1.6, 3, "four seconds at twice the speed");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void TheRateChangedWhilePlayingTakesEffectAndARateThatCannotBeIsRefused()
     {
         using var media = new TestMedia();

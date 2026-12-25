@@ -43,6 +43,27 @@ public sealed class DesktopFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A desktop fact that also needs a graphics card behind the monitor, not Microsoft's software or basic adapter.</summary>
+public sealed class DesktopVideoCardFactAttribute : FactAttribute
+{
+    private const int Microsoft = 0x1414;
+
+    /// <summary>Initializes a new instance of the <see cref="DesktopVideoCardFactAttribute"/> class.</summary>
+    public DesktopVideoCardFactAttribute()
+    {
+        Skip = new DesktopFactAttribute().Skip;
+        if (Skip is not null || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var capture = new DesktopCapture(0);
+        if (capture.Device.Adapter.VendorId == Microsoft)
+        {
+            Skip = $"the monitor hangs on {capture.Device.Adapter.Name}, which is no graphics card.";
+        }
+    }
+}
 /// <summary>
 /// A desktop fact that also needs Windows to show the pointer. A session nobody has a mouse in, a hosted CI runner for one,
 /// keeps it suppressed, and there is then no pointer to report or draw.
@@ -127,7 +148,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         pixels!.Length.Should().BeGreaterThanOrEqualTo((format.Height - 1) * stride + format.Width * 4);
     }
 
-    [DesktopFact]
+    [DesktopVideoCardFact]
     public void ThePixelsAreTheOnesGdiSees()
     {
         var output = DesktopCapture.GetOutputs()[0];
@@ -240,7 +261,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         capture.Device.Adapter.Outputs.Should().BeGreaterThan(0);
     }
 
-    [DesktopFact]
+    [DesktopVideoCardFact]
     public void AGivenDeviceOfTheMonitorsAdapterIsUsedAndKept()
     {
         long monitor;

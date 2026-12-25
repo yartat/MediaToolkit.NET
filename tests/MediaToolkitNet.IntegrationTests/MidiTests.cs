@@ -18,7 +18,8 @@ public sealed class MidiOutputFactAttribute : FactAttribute
     public MidiOutputFactAttribute() =>
         Skip = !OperatingSystem.IsWindows() ? "WinMM is Windows only."
             : MidiOutput.GetDevices().Count == 0 ? "this machine has no MIDI output port."
-            : null;
+            // Windows lists its synthesiser on a machine with no sound device, and cannot open it there.
+            : new AudioOutputFactAttribute().Skip;
 }
 
 /// <summary>A fact that plays the synthesiser and listens to this process's own output.</summary>

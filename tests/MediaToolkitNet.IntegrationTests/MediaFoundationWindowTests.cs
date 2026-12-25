@@ -24,7 +24,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
 {
     private const uint Black = 0;
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void ThePictureIsDrawnIntoTheWindowAndFramesStillCome()
     {
         using var media = new TestMedia();
@@ -39,7 +39,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         frames.Should().BeGreaterThan(0);
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void TheFirstPictureIsInTheWindowBeforePlay()
     {
         using var media = new TestMedia();
@@ -50,7 +50,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         ShouldShowTheMovie(window, width: 320, height: 240, x: 160, y: 120);
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void ThePictureFollowsTheSizeOfTheWindow()
     {
         using var media = new TestMedia();
@@ -65,7 +65,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         ShouldShowTheMovie(window, width: 640, height: 480, x: 600, y: 440);
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void AWiderWindowKeepsTheShapeOfThePicture()
     {
         using var media = new TestMedia();
@@ -82,7 +82,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         side.Should().BeLessThan(20, "the 4:3 picture leaves bars at the sides");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void PlaybackGoesOnWhenTheWindowIsClosed()
     {
         using var media = new TestMedia();
@@ -107,7 +107,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         ended.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue($"it plays to the end; failures: {string.Join("; ", failures)}");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void AWindowCanBeDrawnIntoAgainAfterTheMediaIsOpenedAnew()
     {
         using var media = new TestMedia();
@@ -183,7 +183,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         open.Should().Throw<MediaToolkitNetException>().WithMessage("*window*");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void NoTrackChosenDrawsNoText()
     {
         using var media = new TestMedia();
@@ -197,7 +197,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         BrightAtTheBottom(window, _ => true).Should().Be(0);
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void TheCueDueIsDrawnAtTheBottomPlayingAndPaused()
     {
         using var media = new TestMedia();
@@ -219,7 +219,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         BrightAtTheBottom(window, n => n > 400, width: 640).Should().BeGreaterThan(400, "the text grows with the window");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void ChoosingNoTrackTakesTheTextAway()
     {
         using var media = new TestMedia();
@@ -304,7 +304,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
         log.WriteLine($"{bright} bright pixels after {clock.ElapsedMilliseconds} ms");
         return bright;
     }
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void LongTextInASmallWindowAndOpeningAgainRaiseNoFailure()
     {
         using var media = new TestMedia();
@@ -331,7 +331,7 @@ public class MediaFoundationWindowTests(ITestOutputHelper log)
     }
     // Direct2D drawing straight onto the video's back buffer left blocks of other colours around the letters on an Intel
     // adapter. Over the orange movie, black, white, orange and every blend of them has red >= green >= blue.
-    [MediaPlayerFact]
+    [MediaPlayerWindowFact]
     public void TheTextAddsNoColoursOfItsOwn()
     {
         using var media = new TestMedia();

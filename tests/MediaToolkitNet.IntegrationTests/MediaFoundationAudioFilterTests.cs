@@ -23,7 +23,7 @@ namespace MediaToolkitNet.IntegrationTests;
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationAudioFilterTests
 {
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void TheFilterChangesTheSoundBeforeItIsHandedOut()
     {
         using var media = new TestMedia();
@@ -36,7 +36,7 @@ public class MediaFoundationAudioFilterTests
         quarter.Should().BeApproximately(plain * 0.25, plain * 0.02, "every sample went through the filter first");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void TheFilterSeesTheFormatAndTheTimeOfEachBlock()
     {
         using var media = new TestMedia();
@@ -74,7 +74,7 @@ public class MediaFoundationAudioFilterTests
         filtered.Should().BeApproximately(plain * 0.25, plain * 0.05, "the device was given the filtered sound");
     }
 
-    [MediaPlayerFact]
+    [MediaPlayerSoundFact]
     public void AFilterThatThrowsIsReportedOnceAndTheSoundGoesOnUnchanged()
     {
         using var media = new TestMedia();
