@@ -76,6 +76,8 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
     private int _height;
     private ComRef<IDXGISwapChain> _swapChain;
     private nint _window;
+    private SubtitleOverlay? _overlay;
+    private bool _overlayFailed;
     private (int Width, int Height) _windowSize;
     private bool _opening;
     private bool _disposed;
@@ -679,8 +681,10 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
                 long time;
                 var due = _media!.OnVideoStreamTick(&time) == HResult.Ok;
                 // A window shows what is due in every state, so that a seek while paused is seen.
-                if (due && _window != 0)
+                // A change of subtitles draws the same picture again with the new text.
+                if ((due || _redraw) && _window != 0)
                 {
+                    _redraw = false;
                     Draw();
                 }
 
@@ -717,6 +721,7 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         _swapChain = ComRef<IDXGISwapChain>.Adopt(chain);
         _window = window;
         _windowSize = default;
+        _overlayFailed = false;
     }
 
     // On the frame thread. A window that is gone or cannot be drawn into is left alone: playback does not depend on it.
@@ -749,7 +754,29 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
         var black = 0xFF000000u; // MFARGB
         if (HResult.Succeeded(_media!.TransferVideoFrame(buffer.Pointer, null, client, &black)))
         {
+            DrawSubtitles(buffer.Pointer, client[2], client[3]);
             _ = _swapChain.Value.Present(0, 0);
+        }
+    }
+
+    // The picture is shown without its text when that cannot be drawn: playback does not depend on it either.
+    private void DrawSubtitles(void* texture, int width, int height)
+    {
+        var text = _shown;
+        if (text.Length == 0 || _overlayFailed)
+        {
+            return;
+        }
+
+        try
+        {
+            (_overlay ??= new SubtitleOverlay(_device, _context)).Draw(texture, width, height, text);
+        }
+        catch (Exception ex)
+        {
+            _overlayFailed = true;
+            SafeEvents.RaiseFailed(
+                Failed, this, new MediaToolkitNetException(BackendName, $"drawing the subtitles failed: {ex.Message}", 0));
         }
     }
 
@@ -868,6 +895,8 @@ public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
             _notify = null;
         }
 
+        _overlay?.Dispose();
+        _overlay = null;
         _swapChain.Dispose();
         _swapChain = default;
         _window = 0;

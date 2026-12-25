@@ -44,10 +44,10 @@ ADDED: MidiOutput and MidiInput (WinMM ports) and MidiMessage. Output is heard i
 Input has not received a message here (no input port on the test machine). No system exclusive input.
 
 ADDED: MediaFoundationPlayer.VideoWindowHandle draws the picture into a window of the same process, keeping its shape.
-VideoFrameDecoded is still raised. Subtitles are not drawn into the window.
+VideoFrameDecoded is still raised. The subtitle track chosen is drawn into the window.
 
 ADDED: MediaFoundationPlayer has SubtitleTracks, AddSubtitles (SubRip, WebVTT, TTML), SubtitleTrack and SubtitlesChanged,
-which gives the text that is due. Tracks inside MKV are listed, those inside MP4 are not. No styles; nothing is drawn.
+which gives the text that is due. Tracks inside MKV are listed, those inside MP4 are not. Styles and positions are not followed.
 
 ADDED: MediaFoundationTranscoder and MediaFoundationRecorder write MP3, WMA, FLAC and ALAC. MediaCodec has Alac and Wma,
 which the FFmpeg and mpv backends know too; GStreamer does not. AV1 and VP9 are not written through Media Foundation.

@@ -841,7 +841,8 @@ port.Send(MidiMessage.NoteOff(0, 60));
 
 **Video into a window.** Set `VideoWindowHandle` of `MediaFoundationPlayer` to a window of your own process before `Open`.
 The picture fills it, keeps its shape between black bars and follows its size; `VideoFrameDecoded` is still raised. A
-paused picture is stretched when the window is resized, until a new frame comes. Subtitles are not drawn into it.
+paused picture is stretched when the window is resized, until a new frame comes. The subtitle track chosen is drawn over
+the picture: white with a dark outline, centred at the bottom, its size following the window.
 
 ```csharp
 player.VideoWindowHandle = (nuint)form.Handle;
@@ -851,9 +852,10 @@ player.Play();
 
 **Subtitles of the Media Foundation player.** `SubtitleTracks` lists the text tracks, `AddSubtitles` adds a SubRip, WebVTT or
 TTML file, `SubtitleTrack` chooses one (none is shown until then) and `SubtitlesChanged` gives the text that should be on the
-screen, an empty list when it should be cleared. Nothing is drawn into the picture. Tracks inside an MKV file are listed;
-those inside an MP4 file are not. A TTML file adds a track for each language in it beside the one added, and the position
-returned is the one with the text.
+screen, an empty list when it should be cleared. With a `VideoWindowHandle` the text is also drawn into that window; the
+styles and positions of the file are not followed, and the frames of `VideoFrameDecoded` stay without text. Tracks inside an
+MKV file are listed; those inside an MP4 file are not. A TTML file adds a track for each language in it beside the one
+added, and the position returned is the one with the text.
 
 ```csharp
 player.SubtitlesChanged += (_, shown) => Show(string.Join("\n", shown.Select(s => s.Text)));

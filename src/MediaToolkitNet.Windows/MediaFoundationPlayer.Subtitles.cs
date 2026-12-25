@@ -43,6 +43,10 @@ public sealed unsafe partial class MediaFoundationPlayer
     private void* _textNotify;
     private bool _subtitleHandlerThrew;
 
+    // The text the window should show now, and whether it has changed since the window was drawn.
+    private volatile string _shown = string.Empty;
+    private volatile bool _redraw;
+
     /// <summary>The text tracks of the open media: its own, then those added. Empty when nothing is open.</summary>
     public IReadOnlyList<MediaFoundationSubtitleTrack> SubtitleTracks
     {
@@ -94,6 +98,7 @@ public sealed unsafe partial class MediaFoundationPlayer
             {
                 cleared = _showing.Count > 0;
                 _showing.Clear();
+                Show([]);
             }
 
             if (cleared)
@@ -215,7 +220,15 @@ public sealed unsafe partial class MediaFoundationPlayer
         lock (_gate)
         {
             _showing.Clear();
+            Show([]);
         }
+    }
+
+    // Called with the gate held.
+    private void Show(MediaFoundationSubtitle[] showing)
+    {
+        _shown = string.Join('\n', showing.Select(s => s.Text));
+        _redraw = true;
     }
 
     private void ReleaseTimedTextNotify()
@@ -257,6 +270,7 @@ public sealed unsafe partial class MediaFoundationPlayer
             }
 
             showing = [.. _showing.Values.OrderBy(s => s.Start)];
+            Show(showing);
         }
 
         RaiseSubtitles(showing);
