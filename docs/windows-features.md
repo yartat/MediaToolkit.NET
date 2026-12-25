@@ -44,6 +44,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Monitor (Desktop Duplication) | Desktop frames | yes | `DesktopCapture` |
 | Changed areas and pointer | Dirty and move rectangles, pointer position and shape | yes | no drawn pointer on rotated monitors; move rectangles never seen on a real screen |
 | Window or monitor (Windows.Graphics.Capture) | Captures a covered window too | yes | `GraphicsCapture`, with cursor and border; hiding the border is untested |
+| Screen recording with system sound | Picture and sound on one clock | partial | `FrameClockTime` of both captures and `PacketClockTime` into the timed writes of `MediaFoundationRecorder`; `gpu-record`. No microphone mixed in, no drift correction |
 | HDR and 10 bit | Capture without losing range | no | BGRA8 only |
 | Frames as Direct3D textures | Hand over to the GPU with no copy to memory | yes | `TextureCaptured` and `TryGrabTexture` of both captures; `DesktopCapture` without a drawn pointer, on the monitor's adapter only. Cameras give memory frames |
 

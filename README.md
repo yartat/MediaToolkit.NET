@@ -981,8 +981,30 @@ screen.TextureCaptured += (in GpuFrame frame) =>
 ```
 
 It uses the hardware encoder of the device's adapter or refuses the stream: Intel Quick Sync worked here, NVIDIA's Media
-Foundation encoder does not activate on this machine. Frames are NV12 or BGRA and are placed one frame duration apart, so a
-still screen, which sends few frames, gives a file shorter than the time recorded. `gpu-record` in the sample.
+Foundation encoder does not activate on this machine. Frames are NV12 or BGRA.
+
+**A recording with sound.** A write without a time puts its frame or block right after the one before. A screen sends a
+frame only when something changes and loopback sends nothing while nothing plays, so for a recording say when each was:
+
+```csharp
+using var sound = new WasapiCapture(AudioCaptureSettings.Default, loopback: true);
+// … add an audio stream and, to convert the mix format, a MediaFoundationAudioConverter, before recorder.Start()
+screen.TextureCaptured += (in GpuFrame frame) =>
+{
+    var at = screen.FrameClockTime!.Value;
+    scale.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(video, in made, at));
+};
+sound.FrameCaptured += (in AudioFrame block) =>
+{
+    var at = sound.PacketClockTime;
+    converter.Convert(in block, (in AudioFrame made) => recorder.WriteAudio(audio, in made, at));
+};
+```
+
+Times are on the `Stopwatch` clock, and the file starts at `Start`. A picture is shown until the next one or `Stop`, a gap
+in the sound over 20 ms becomes silence, and a stream takes writes with a time or without one, not both. The sound card's
+clock is not corrected against the computer's, so a very long recording can drift. `gpu-record` in the sample records the
+screen with the system sound this way.
 
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
@@ -1030,7 +1052,7 @@ A still window sends one frame at the start and then one when it draws; a minimi
 
 **When the sound was recorded.** `AudioFrame.Timestamp` of a `WasapiCapture` counts the samples delivered, so it falls behind
 real time by every gap; loopback delivers nothing while nothing plays. Inside the handler `PacketClockTime` is when the first
-sample was recorded, on the clock of `Stopwatch`, which is what to compare with the time a video frame arrived:
+sample was recorded, on the clock of `Stopwatch`, the same one as `FrameClockTime` of the screen captures:
 
 ```csharp
 capture.FrameCaptured += (in AudioFrame frame) =>

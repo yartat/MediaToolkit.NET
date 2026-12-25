@@ -69,6 +69,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     // A picture that has not been handed over yet, and whether the next one has to count as changed all over.
     private bool _pending;
+    private TimeSpan _shownAt;
     private bool _whole = true;
     private Size _size;
     private byte[] _metadata = [];
@@ -166,6 +167,13 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     /// <inheritdoc />
     public IReadOnlyList<VideoFormat> SupportedFormats => [Format];
+
+    /// <summary>
+    /// When the picture of the frame being handled was shown, on the <see cref="System.Diagnostics.Stopwatch"/> clock
+    /// (<c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>), which is what
+    /// <see cref="MediaFoundationRecorder"/>'s timed writes take; null before the first frame.
+    /// </summary>
+    public TimeSpan? FrameClockTime { get; private set; }
 
     /// <inheritdoc />
     public event VideoFrameHandler? FrameCaptured;
@@ -638,6 +646,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
 
         var now = _clock.Elapsed;
+        FrameClockTime = _shownAt;
         Deliver(now, memory, gpu);
         _pending = false;
         _lastDelivered = now;
@@ -688,6 +697,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
                 using var texture = resourcePtr.As<ID3D11Texture2D>();
                 Keep(texture.Value, texture.Pointer);
                 NoteChanges(*(uint*)(info + 40));
+                _shownAt = Stopwatch.GetElapsedTime(0, *(long*)info);
                 _pending = true;
             }
 
@@ -821,6 +831,12 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             : Rectangle.Empty;
         _changes.AddDirty(_pointerArea);
         _pending = true;
+
+        // The pointer moved over a picture that did not: Windows gives no time for that, so it is that of its arrival.
+        if (*(long*)info == 0)
+        {
+            _shownAt = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        }
     }
 
     private void Deliver(TimeSpan timestamp, VideoFrameHandler? memory, GpuFrameHandler? gpu)

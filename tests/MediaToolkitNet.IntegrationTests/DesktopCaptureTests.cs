@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -82,6 +83,20 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         outputs.Should().NotBeEmpty();
         outputs.Select(o => o.Index).Should().Equal(Enumerable.Range(0, outputs.Count));
         outputs.Should().OnlyContain(o => o.Width > 0 && o.Height > 0 && o.Name.StartsWith("\\\\.\\DISPLAY", StringComparison.Ordinal));
+    }
+
+    [DesktopFact]
+    public void AFrameSaysWhenItWasShownOnTheStopwatchClock()
+    {
+        var before = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()) - TimeSpan.FromSeconds(1);
+        using var capture = new DesktopCapture(0);
+        TimeSpan? inside = null;
+
+        capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => inside = capture.FrameClockTime).Should().BeTrue();
+
+        var now = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        inside.Should().NotBeNull();
+        inside!.Value.Should().BeGreaterThan(before).And.BeLessThanOrEqualTo(now);
     }
 
     [DesktopFact]

@@ -157,6 +157,14 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     /// <inheritdoc />
     public IReadOnlyList<VideoFormat> SupportedFormats => [Format];
 
+    /// <summary>
+    /// When the picture of the frame being handled was shown, on the <see cref="System.Diagnostics.Stopwatch"/> clock
+    /// (<c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>), which is what
+    /// <see cref="MediaFoundationRecorder"/>'s timed writes take; null before the first frame. It is Windows' time for the
+    /// frame, which can be the screen refresh a few milliseconds ahead.
+    /// </summary>
+    public TimeSpan? FrameClockTime { get; private set; }
+
     /// <inheritdoc />
     public event VideoFrameHandler? FrameCaptured;
 
@@ -645,6 +653,9 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             HResult.ThrowIfFailed(access.Value.GetInterface(&iid, &texture), "IDirect3DDxgiInterfaceAccess::GetInterface");
             using var texturePtr = ComRef<ID3D11Texture2D>.Adopt(texture);
 
+            long shown;
+            HResult.ThrowIfFailed(frame.Value.GetSystemRelativeTime(&shown), "IDirect3D11CaptureFrame::get_SystemRelativeTime");
+            FrameClockTime = TimeSpan.FromTicks(shown);
             if (!Deliver(texturePtr, content.Width, content.Height, now, memory, gpu))
             {
                 return false;

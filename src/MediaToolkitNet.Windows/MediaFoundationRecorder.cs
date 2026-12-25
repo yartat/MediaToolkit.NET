@@ -39,12 +39,21 @@ namespace MediaToolkitNet.Windows;
 /// Frames are not converted: one whose size, pixel format, sample rate, channel count or sample format differs from its
 /// stream's is refused with <see cref="ArgumentException"/>.
 /// </para>
+/// <para>
+/// A write without a time places its frame or block right after the one before. A write with a time on the
+/// <see cref="Stopwatch"/> clock places it that long after <see cref="Start"/>, and a video frame is then shown until the
+/// next one or <see cref="Stop"/>; sound that is missing between two blocks, or before <see cref="Stop"/>, becomes silence.
+/// These writes and <see cref="Stop"/> may come from several threads. The difference between a sound card's clock and the
+/// computer's is not corrected.
+/// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
 public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 {
     private readonly List<StreamEntry> _streams = [];
     private readonly Stopwatch _elapsed = new();
+    private readonly Lock _timed = new();
+    private TimeSpan _origin;
     private readonly GpuDevice? _device;
     private ComPtr _manager;
 
@@ -459,14 +468,26 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         HResult.ThrowIfFailed(Mf.BeginWriting(_writer.Pointer), "IMFSinkWriter::BeginWriting");
+        _origin = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
         _started = true;
         _elapsed.Restart();
     }
 
     /// <inheritdoc />
-    public void WriteVideo(int streamIndex, in VideoFrame frame)
+    public void WriteVideo(int streamIndex, in VideoFrame frame) => Video(streamIndex, frame, null);
+
+    /// <summary>Writes a picture that is shown from <paramref name="at"/> until the next one.</summary>
+    /// <param name="streamIndex">The video stream.</param>
+    /// <param name="frame">A frame of the stream's size and format.</param>
+    /// <param name="at">
+    /// When it was shown, on the <see cref="Stopwatch"/> clock, not the frame's own timestamp. A time from before
+    /// <see cref="Start"/> counts as the start.
+    /// </param>
+    public void WriteVideo(int streamIndex, in VideoFrame frame, TimeSpan at) => Video(streamIndex, frame, at);
+
+    private void Video(int streamIndex, in VideoFrame frame, TimeSpan? at)
     {
-        var entry = Require(streamIndex, video: true);
+        var entry = Require(streamIndex, video: true, timed: at is not null);
         var format = entry.VideoFormat;
         RequireFormat(format, frame.Format);
 
@@ -489,7 +510,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
             Mf.UnlockBuffer(buffer);
             if (_device is null)
             {
-                FinishSample(entry, buffer, written, entry.FrameDuration);
+                Picture(entry, buffer, written, at);
                 return;
             }
 
@@ -503,8 +524,9 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 
             using (texture)
             {
-                WriteTexture(entry, texture.Pointer);
-            }        }
+                WriteTexture(entry, texture.Pointer, at);
+            }
+        }
         finally
         {
             Com.Release(buffer);
@@ -518,9 +540,18 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     /// <param name="streamIndex">The video stream.</param>
     /// <param name="frame">A frame of the stream's size and format.</param>
     /// <exception cref="InvalidOperationException">The recorder was made without a device.</exception>
-    public void WriteVideo(int streamIndex, in GpuFrame frame)
+    public void WriteVideo(int streamIndex, in GpuFrame frame) => Texture(streamIndex, frame, null);
+
+    /// <summary>Writes a texture of the recorder's device that is shown from <paramref name="at"/> until the next one.</summary>
+    /// <param name="streamIndex">The video stream.</param>
+    /// <param name="frame">A frame of the stream's size and format; it is copied before this returns.</param>
+    /// <param name="at">As for a picture in memory.</param>
+    /// <exception cref="InvalidOperationException">The recorder was made without a device.</exception>
+    public void WriteVideo(int streamIndex, in GpuFrame frame, TimeSpan at) => Texture(streamIndex, frame, at);
+
+    private void Texture(int streamIndex, in GpuFrame frame, TimeSpan? at)
     {
-        var entry = Require(streamIndex, video: true);
+        var entry = Require(streamIndex, video: true, timed: at is not null);
         if (_device is null)
         {
             throw new InvalidOperationException("This recorder takes no textures: make it with a GpuDevice.");
@@ -543,7 +574,7 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
 
         using (texture)
         {
-            WriteTexture(entry, texture.Pointer);
+            WriteTexture(entry, texture.Pointer, at);
         }
     }
 
@@ -562,14 +593,14 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     private static void* CreateInput(GpuDevice device, VideoFormat format, SubresourceData* initial) =>
         device.CreateTexture(format.Width, format.Height, GpuLayout.DxgiFormat(format.PixelFormat), 0, 0x28, 0, initial);
 
-    private void WriteTexture(StreamEntry entry, void* texture)
+    private void WriteTexture(StreamEntry entry, void* texture, TimeSpan? at)
     {
         var iid = typeof(ID3D11Texture2D).GUID;
         void* buffer;
         HResult.ThrowIfFailed(MfApi.MFCreateDXGISurfaceBuffer(&iid, texture, 0, 0, &buffer), "MFCreateDXGISurfaceBuffer");
         try
         {
-            FinishSample(entry, buffer, GpuLayout.Size(entry.VideoFormat), entry.FrameDuration);
+            Picture(entry, buffer, GpuLayout.Size(entry.VideoFormat), at);
         }
         finally
         {
@@ -586,9 +617,21 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     }
 
     /// <inheritdoc />
-    public void WriteAudio(int streamIndex, in AudioFrame frame)
+    public void WriteAudio(int streamIndex, in AudioFrame frame) => Sound(streamIndex, frame, null, timed: false);
+
+    /// <summary>Writes a block of sound that was recorded at <paramref name="at"/>.</summary>
+    /// <param name="streamIndex">The audio stream.</param>
+    /// <param name="frame">A block in the stream's format.</param>
+    /// <param name="at">
+    /// When its first sample was recorded, on the <see cref="Stopwatch"/> clock. A gap of more than 20 ms since the block
+    /// before is filled with silence, a block that overlaps follows it, and sound from before <see cref="Start"/> is cut
+    /// off. <see langword="null"/>, when the time is not known, puts the block after the one before.
+    /// </param>
+    public void WriteAudio(int streamIndex, in AudioFrame frame, TimeSpan? at) => Sound(streamIndex, frame, at, timed: true);
+
+    private void Sound(int streamIndex, in AudioFrame frame, TimeSpan? at, bool timed)
     {
-        var entry = Require(streamIndex, video: false);
+        var entry = Require(streamIndex, video: false, timed);
         if (frame.Format.SampleFormat.IsPlanar())
         {
             throw new NotSupportedException("Media Foundation only accepts interleaved audio.");
@@ -605,16 +648,89 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         var payload = frame.Interleaved;
+        if (!timed)
+        {
+            WriteSound(entry, payload, frame.Duration);
+            return;
+        }
+
+        lock (_timed)
+        {
+            if (!_started)
+            {
+                throw new InvalidOperationException("Recording has stopped.");
+            }
+
+            if (at is { } time)
+            {
+                var from = time - _origin;
+                if (from < TimeSpan.Zero)
+                {
+                    var cut = (long)Math.Round(-from.TotalSeconds * format.SampleRate);
+                    payload = payload[(int)(Math.Min(cut, frame.SampleCount) * format.BlockAlign)..];
+                }
+                else if (from - entry.Position > SoundGap)
+                {
+                    Silence(entry, from - entry.Position);
+                }
+            }
+
+            Append(entry, payload);
+        }
+    }
+
+    private void Append(StreamEntry entry, ReadOnlySpan<byte> payload)
+    {
+        if (payload.IsEmpty)
+        {
+            return;
+        }
+
+        var duration = entry.AudioFormat.DurationOf(payload.Length / entry.AudioFormat.BlockAlign);
+        CatchUp(entry.Position + duration);
+        WriteSound(entry, payload, duration);
+    }
+
+    private void Silence(StreamEntry entry, TimeSpan length)
+    {
+        var format = entry.AudioFormat;
+        var second = new byte[format.SampleRate * format.BlockAlign];
+        if (format.SampleFormat == SampleFormat.U8)
+        {
+            second.AsSpan().Fill(128);
+        }
+
+        for (var left = (long)Math.Round(length.TotalSeconds * format.SampleRate); left > 0; left -= format.SampleRate)
+        {
+            Append(entry, second.AsSpan(0, (int)Math.Min(left, format.SampleRate) * format.BlockAlign));
+        }
+    }
+
+    private void WriteSound(StreamEntry entry, ReadOnlySpan<byte> payload, TimeSpan duration)
+    {
         var buffer = CreateBuffer(payload.Length, out var data, out var maxLength);
         try
         {
             payload.CopyTo(new Span<byte>(data, (int)maxLength));
             Mf.UnlockBuffer(buffer);
-            FinishSample(entry, buffer, payload.Length, frame.Duration);
+            FinishSample(entry, buffer, payload.Length, duration);
         }
         finally
         {
             Com.Release(buffer);
+        }
+    }
+
+    // While sound goes on, a picture that stays the same is written out a second at a time, so that the writer is not left
+    // waiting for video. It stays at least a second behind the sound, where the next picture can still follow it.
+    private void CatchUp(TimeSpan sound)
+    {
+        foreach (var entry in _streams)
+        {
+            while (entry.HeldBuffer != 0 && sound - entry.Position > TimeSpan.FromSeconds(2))
+            {
+                FinishSample(entry, (void*)entry.HeldBuffer, entry.HeldLength, TimeSpan.FromSeconds(1));
+            }
         }
     }
 
@@ -635,6 +751,45 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         }
 
         return buffer;
+    }
+
+    // An untimed picture is written at once. A timed one is held until the next says how long it was shown.
+    private void Picture(StreamEntry entry, void* buffer, int written, TimeSpan? at)
+    {
+        if (at is not { } time)
+        {
+            FinishSample(entry, buffer, written, entry.FrameDuration);
+            return;
+        }
+
+        HResult.ThrowIfFailed(Mf.SetCurrentLength(buffer, (uint)written), "IMFMediaBuffer::SetCurrentLength");
+        lock (_timed)
+        {
+            if (!_started)
+            {
+                throw new InvalidOperationException("Recording has stopped.");
+            }
+
+            // The first picture is shown from the start of the file; one not later than the held one replaces it.
+            var position = time - _origin;
+            if (entry.HeldBuffer != 0)
+            {
+                if (position > entry.Position)
+                {
+                    FinishSample(entry, (void*)entry.HeldBuffer, entry.HeldLength, position - entry.Position);
+                }
+
+                Com.Release((void*)entry.HeldBuffer);
+            }
+            else if (position > TimeSpan.Zero)
+            {
+                entry.FirstShown = position;
+            }
+
+            Com.AddRef(buffer);
+            entry.HeldBuffer = (nint)buffer;
+            entry.HeldLength = written;
+        }
     }
 
     /// <summary>Wraps an unlocked buffer in a sample and hands it to the sink writer.</summary>
@@ -662,17 +817,60 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
     /// <inheritdoc />
     public void Stop()
     {
-        if (!_started)
+        lock (_timed)
         {
-            return;
+            if (!_started)
+            {
+                return;
+            }
+
+            _started = false;
+            _elapsed.Stop();
+            Finish(Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()) - _origin);
         }
 
-        _started = false;
-        _elapsed.Stop();
         HResult.ThrowIfFailed(Mf.FinalizeWriter(_writer.Pointer), "IMFSinkWriter::Finalize");
     }
 
-    private StreamEntry Require(int streamIndex, bool video)
+    // Ends every timed stream at the same moment: that of Stop, or later if a picture or a sound already reaches past it.
+    private void Finish(TimeSpan now)
+    {
+        var end = now;
+        foreach (var entry in _streams.Where(e => e.Timed == true))
+        {
+            var last = entry.IsVideo
+                ? TimeSpan.FromTicks(Math.Max(entry.Position.Ticks, entry.FirstShown.Ticks)) + entry.FrameDuration
+                : entry.Position;
+            end = last > end ? last : end;
+        }
+
+        // A loopback of a quiet computer sends nothing at all, so in a timed recording a stream never written to is silence.
+        var timed = _streams.Any(e => e.Timed == true);
+        foreach (var entry in _streams.Where(e => timed && !e.IsVideo && e.Timed != false))
+        {
+            Silence(entry, end - entry.Position);
+        }
+
+        CatchUp(end);
+
+        foreach (var entry in _streams.Where(e => e.HeldBuffer != 0))
+        {
+            // The MP4 writer does not keep the last sample's duration from a hardware encoder, so the picture is written
+            // once more for the last frame of time: where that one starts says how long the picture lasted.
+            if (end - entry.Position > entry.FrameDuration)
+            {
+                FinishSample(entry, (void*)entry.HeldBuffer, entry.HeldLength, end - entry.Position - entry.FrameDuration);
+            }
+
+            FinishSample(entry, (void*)entry.HeldBuffer, entry.HeldLength, end - entry.Position);
+            Com.Release((void*)entry.HeldBuffer);
+            entry.HeldBuffer = 0;
+        }
+    }
+
+    private static readonly TimeSpan SoundGap = TimeSpan.FromMilliseconds(20);
+
+    private StreamEntry Require(int streamIndex, bool video, bool timed)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_started)
@@ -687,6 +885,11 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         if (entry.IsVideo != video)
         {
             throw new ArgumentException($"Stream {streamIndex} has a different type.", nameof(streamIndex));
+        }
+
+        if ((entry.Timed ??= timed) != timed)
+        {
+            throw new InvalidOperationException($"Stream {streamIndex} takes writes with a time or without one, not both.");
         }
 
         return entry;
@@ -768,5 +971,14 @@ public sealed unsafe class MediaFoundationRecorder : IMediaRecorder
         public TimeSpan FrameDuration { get; init; }
 
         public TimeSpan Position { get; set; }
+
+        public bool? Timed { get; set; }
+
+        // The latest timed picture, its length, and when the first one was shown.
+        public nint HeldBuffer { get; set; }
+
+        public int HeldLength { get; set; }
+
+        public TimeSpan FirstShown { get; set; }
     }
 }

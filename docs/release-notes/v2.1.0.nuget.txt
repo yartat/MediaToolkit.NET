@@ -13,8 +13,12 @@ their own. DesktopCapture takes only the monitor's adapter and draws no pointer 
 Tested on an NVIDIA RTX 4070 only.
 
 ADDED: MediaFoundationRecorder can be made on a GpuDevice and then takes texture frames (NV12 or BGRA, H.264 or HEVC), with
-the hardware encoder of that adapter or not at all. Frames are placed one duration apart. Tested with Intel Quick Sync;
-NVIDIA's Media Foundation encoder does not activate on the test machine.
+the hardware encoder of that adapter or not at all. Tested with Intel Quick Sync; NVIDIA's Media Foundation encoder does not
+activate on the test machine.
+
+ADDED: a screen and its sound record in step: MediaFoundationRecorder.WriteVideo and WriteAudio take the time on the
+Stopwatch clock (FrameClockTime of GraphicsCapture and DesktopCapture, WasapiCapture.PacketClockTime). Missing frames and
+sound are filled. Clock drift is not corrected; long recordings were not tried.
 
 ADDED: MediaFoundationTranscoder copies H.264, HEVC, AAC, MP3 and AC-3 into MP4 without decoding (OutputStream.Copy,
 TranscodeRequest.Remux), with trim from a key frame. Windows does not report subtitle streams, so they are not carried over,

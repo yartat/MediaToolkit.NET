@@ -4,17 +4,22 @@
 #endregion
 
 using System.Globalization;
+using MediaToolkitNet.Abstractions.Capture;
 using MediaToolkitNet.Abstractions.Formats;
+using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Abstractions.Recording;
 using MediaToolkitNet.Windows;
 
-/// <summary>The <c>gpu-record</c> command: records the screen without the pictures leaving the graphics card (Windows).</summary>
+/// <summary>
+/// The <c>gpu-record</c> command: records the screen and what the computer plays, the pictures never leaving the graphics
+/// card (Windows).
+/// </summary>
 internal static class GpuRecordCommand
 {
     public const string Usage = """
           gpu-record [seconds] [out.mp4]
-                                       record the screen to 1280x720 H.264, capture, scaling and encoding all on the first
-                                       graphics card (Windows only)
+                                       record the screen to 1280x720 H.264 with the system sound to AAC; capture, scaling
+                                       and video encoding all on the first graphics card (Windows only)
 
         """;
 
@@ -40,6 +45,18 @@ internal static class GpuRecordCommand
         var output = new VideoFormat(1280, 720, PixelFormat.Nv12, capture.Format.FrameRate);
         using var recorder = new MediaFoundationRecorder(device, path);
         var stream = recorder.AddVideoStream(new VideoEncodingSettings(output, MediaCodec.H264));
+
+        // The sound card mixes in floating point; AAC takes 16-bit stereo here.
+        using var sound = new WasapiCapture(AudioCaptureSettings.Default, loopback: true);
+        var written = new AudioFormat(sound.Format.SampleRate, 2, SampleFormat.S16);
+        using var resampler = new MediaFoundationAudioConverter(sound.Format, written);
+        var audio = recorder.AddAudioStream(new AudioEncodingSettings(written, MediaCodec.Aac));
+        sound.FrameCaptured += (in AudioFrame frame) =>
+        {
+            var at = sound.PacketClockTime;
+            resampler.Convert(in frame, (in AudioFrame made) => recorder.WriteAudio(audio, in made, at));
+        };
+
         D3D11VideoConverter? converter = null;
         var frames = 0;
 
@@ -47,13 +64,16 @@ internal static class GpuRecordCommand
         capture.TextureCaptured += (in GpuFrame frame) =>
         {
             converter ??= new D3D11VideoConverter(device, frame.Format, output);
-            converter.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(stream, in made));
+            var at = capture.FrameClockTime!.Value;
+            converter.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(stream, in made, at));
             frames++;
         };
 
+        sound.Start();
         capture.Start();
         Thread.Sleep(TimeSpan.FromSeconds(seconds));
         capture.Stop();
+        sound.Stop();
         converter?.Dispose();
         if (frames == 0)
         {

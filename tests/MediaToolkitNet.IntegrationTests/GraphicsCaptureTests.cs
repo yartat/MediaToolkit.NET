@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using FluentAssertions;
@@ -213,6 +214,23 @@ public sealed class TestWindow : IDisposable
 [SupportedOSPlatform("windows")]
 public unsafe class GraphicsCaptureTests
 {
+    [GraphicsCaptureFact]
+    public void AFrameSaysWhenItWasShownOnTheStopwatchClock()
+    {
+        var before = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()) - TimeSpan.FromSeconds(1);
+        using var window = new TestWindow(100, 100, 320, 200, colour: TestWindow.White);
+        using var capture = GraphicsCapture.ForWindow(window.Handle, captureCursor: false, showBorder: false);
+        TimeSpan? inside = null;
+
+        capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => inside = capture.FrameClockTime).Should().BeTrue();
+
+        var now = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        inside.Should().NotBeNull();
+        // Windows times a window's frame by the screen refresh it is composed for, which can be a few milliseconds ahead.
+        inside!.Value.Should().BeGreaterThan(before).And.BeLessThanOrEqualTo(now + TimeSpan.FromMilliseconds(50));
+        capture.FrameClockTime.Should().Be(inside);
+    }
+
     [GraphicsCaptureFact]
     public void AWhiteWindowIsCapturedAsWhiteBgraOfItsOwnSize()
     {

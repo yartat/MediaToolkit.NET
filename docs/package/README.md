@@ -239,7 +239,8 @@ foreach (var group in demuxer.StreamGroups)          // tiles of a picture, IAMF
 Beyond the shared interfaces, each backend offers what its stack does:
 
 - **Windows:** monitor capture with changed areas and the pointer
-  (`DesktopCapture`), window and monitor capture (`GraphicsCapture`), the sound
+  (`DesktopCapture`), window and monitor capture (`GraphicsCapture`), recording
+  the screen with its sound in step (`MediaFoundationRecorder`), the sound
   of one process (`WasapiCapture.ForProcess`), exclusive and low-latency WASAPI
   (`WasapiMode`), converters for frames and sound (`MediaFoundationVideoConverter`,
   `MediaFoundationAudioConverter`, `D3D11VideoConverter` on a chosen graphics card), volume, sessions and device events (`AudioEndpointVolume`,
