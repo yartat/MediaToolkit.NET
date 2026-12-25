@@ -205,6 +205,100 @@ public class MediaFoundationAudioMixerTests
         push.Should().Throw<InvalidOperationException>().WithMessage("from the handler");
     }
 
+    [WindowsFact]
+    public void InputsAreAddedWhereTheirTimestampsPutThem()
+    {
+        using var mixer = new MediaFoundationAudioMixer(Stereo);
+        var early = mixer.AddInput(Mono);
+        var late = mixer.AddInput(Mono);
+        using var mix = new Mix(mixer);
+
+        PushTone(mixer, early, Mono, 440, 0.25, seconds: 1);
+        PushTone(mixer, late, Mono, 1000, 0.25, seconds: 1, from: 0.5);
+        mixer.EndOfStream();
+
+        mix.Samples.Should().Be(Rate * 3 / 2);
+        mix.Level(1000, 0.1, 0.4).Should().BeLessThan(0.005, "it has not started yet");
+        mix.Level(1000, 0.7, 1.2).Should().BeApproximately(0.25, 0.01);
+        mix.Level(440, 0.1, 0.4).Should().BeApproximately(0.25, 0.01);
+        mix.Level(440, 1.1, 1.4).Should().BeLessThan(0.005, "it is over");
+    }
+
+    [WindowsFact]
+    public void AGapInAnInputIsSilence()
+    {
+        using var mixer = new MediaFoundationAudioMixer(Stereo);
+        var input = mixer.AddInput(Mono);
+        using var mix = new Mix(mixer);
+
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 0.5);
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 0.5, from: 1);
+        mixer.EndOfStream();
+
+        mix.Samples.Should().Be(Rate * 3 / 2);
+        mix.Level(440, 0.6, 0.9).Should().BeLessThan(0.005);
+        mix.Level(440, 1.1, 1.4).Should().BeApproximately(0.25, 0.01);
+    }
+
+    [WindowsFact]
+    public void WhatOverlapsWhatWasPushedIsDropped()
+    {
+        using var mixer = new MediaFoundationAudioMixer(Stereo);
+        var input = mixer.AddInput(Mono);
+        using var mix = new Mix(mixer);
+
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 1);
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 1, from: 0.5);
+        mixer.EndOfStream();
+
+        mix.Samples.Should().Be(Rate * 3 / 2);
+    }
+
+    [WindowsTheory]
+    [InlineData(20, 1000)]
+    [InlineData(10, 1015)]
+    public void ABlockWithinTheToleranceIsJoinedOn(int tolerance, int milliseconds)
+    {
+        using var mixer = new MediaFoundationAudioMixer(Stereo) { Tolerance = TimeSpan.FromMilliseconds(tolerance) };
+        var input = mixer.AddInput(Mono);
+        using var mix = new Mix(mixer);
+
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 0.5);
+        PushTone(mixer, input, Mono, 440, 0.25, seconds: 0.5, from: 0.515);
+        mixer.EndOfStream();
+
+        mix.Samples.Should().Be(Rate / 1000 * milliseconds);
+    }
+
+    [WindowsFact]
+    public void AnInputThatFallsFurtherBehindThanMaxWaitIsLeftOut()
+    {
+        using var mixer = new MediaFoundationAudioMixer(Stereo) { MaxWait = TimeSpan.FromMilliseconds(200) };
+        var live = mixer.AddInput(Mono);
+        var silent = mixer.AddInput(Mono);
+        using var mix = new Mix(mixer);
+
+        PushTone(mixer, live, Mono, 440, 0.25, seconds: 1);
+        mix.Samples.Should().BeInRange((Rate * 4 / 5) - 1024, Rate * 4 / 5, "all but the last 200 ms, in whole blocks");
+
+        PushTone(mixer, silent, Mono, 1000, 0.25, seconds: 1);
+        mixer.EndOfStream();
+
+        mix.Samples.Should().Be(Rate);
+        mix.Level(1000, 0.1, 0.6).Should().BeLessThan(0.005, "it came after that time was mixed");
+        mix.Level(1000, 0.82, 0.98).Should().BeApproximately(0.25, 0.01);
+        mix.Level(440, 0.2, 0.7).Should().BeApproximately(0.25, 0.01);
+    }
+
+    [WindowsFact]
+    public void ANegativeToleranceOrMaxWaitIsRefused()
+    {
+        var tolerance = () => new MediaFoundationAudioMixer(Stereo) { Tolerance = TimeSpan.FromMilliseconds(-1) };
+        tolerance.Should().Throw<ArgumentOutOfRangeException>();
+        var wait = () => new MediaFoundationAudioMixer(Stereo) { MaxWait = TimeSpan.FromMilliseconds(-1) };
+        wait.Should().Throw<ArgumentOutOfRangeException>();
+    }
+
     private static void PushTone(MediaFoundationAudioMixer mixer, int input, AudioFormat format, double frequency, double amplitude, double seconds, double from = 0) =>
         Push(mixer, input, format, seconds, from, n => amplitude * Math.Sin(2 * Math.PI * frequency * n / format.SampleRate));
 

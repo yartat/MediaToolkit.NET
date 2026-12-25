@@ -814,9 +814,16 @@ has; styles and positions are dropped. Subtitles inside the input are still not 
 **Mixing sound.** `MediaFoundationAudioMixer` adds several inputs, each in its own format, into one stream of the format
 you ask for (F32 or S16). Inputs have a volume and a mute of their own, changed while it runs; an input in another rate or
 channel count goes through the Audio Resampler. Mixed blocks are raised on the thread that pushed, so they can go straight to a recorder.
+Blocks are added together by their timestamps, so every input has to be on one clock: a later start or a gap is silence, what
+overlaps is dropped, and a block within `Tolerance` (20 ms) of where the one before it ended is joined on. A mix waits for every
+input that has not ended; with live sources set `MaxWait`, or a loopback capture, which delivers nothing while nothing plays,
+stops it. `WasapiCapture` counts `Timestamp` in the samples delivered, so stamp live blocks with its `PacketClockTime`.
 
 ```csharp
-using var mixer = new MediaFoundationAudioMixer(new AudioFormat(48000, 2, SampleFormat.S16));
+using var mixer = new MediaFoundationAudioMixer(new AudioFormat(48000, 2, SampleFormat.S16))
+{
+    MaxWait = TimeSpan.FromMilliseconds(200),     // for live sources; leave it out when mixing files
+};
 var music = mixer.AddInput(new AudioFormat(44100, 2, SampleFormat.S16), volume: 0.4);
 var voice = mixer.AddInput(new AudioFormat(48000, 1, SampleFormat.F32));
 mixer.FrameMixed += (in AudioFrame block) => recorder.WriteAudio(stream, in block);

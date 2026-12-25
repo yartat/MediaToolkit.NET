@@ -17,10 +17,16 @@ namespace MediaToolkitNet.Windows;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A block is mixed once every input that has not ended has enough queued for it, so an input that has pushed nothing yet holds
-/// the others back: give every input its first block before expecting sound, and end the ones that are done with
-/// <see cref="EndOfStream(int)"/>. Inputs are added by sample position, not by timestamp: the first block pushed sets the time of
-/// the first block out, and each is one block-length later. A sum above full scale is clipped in S16 output and left as it is in F32.
+/// Timestamps decide which samples are added together, so every input has to be stamped with the same clock. The mix starts at the
+/// earliest first timestamp among the inputs that have pushed by the time the first block is put out, and runs on from there
+/// without breaks. A block that starts within <see cref="Tolerance"/> of where the one before it ended is joined on; later than
+/// that, the time between is silence; earlier, the part that overlaps is dropped. <c>WasapiCapture</c> counts
+/// <see cref="AudioFrame.Timestamp"/> in the samples it delivered, so stamp live blocks with its <c>PacketClockTime</c>.
+/// </para>
+/// <para>
+/// A block is mixed once every input that has not ended has reached its end, so an input that has pushed nothing yet holds the
+/// others back, unless <see cref="MaxWait"/> is set. End the ones that are done with <see cref="EndOfStream(int)"/>. A sum above
+/// full scale is clipped in S16 output and left as it is in F32.
 /// </para>
 /// <para>
 /// <see cref="FrameMixed"/> is raised on the thread that pushed, under the mixer's lock, valid for the call only; it can be written
@@ -37,8 +43,8 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
     private readonly AudioFormat _work;
     private readonly int _block;
     private readonly List<Input> _inputs = [];
-    private TimeSpan? _origin;
-    private long _produced;
+    // The sample of the output's rate, counted from the clock's zero, that the next block starts at; null before the first.
+    private long? _position;
     private bool _disposed;
 
     /// <summary>Creates a mixer that puts out this format.</summary>
@@ -57,6 +63,40 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
         _output = output;
         _work = output with { SampleFormat = SampleFormat.F32 };
         _block = blockSamples;
+    }
+
+    /// <summary>
+    /// How far a block's timestamp may be from where the one before it ended and still be joined on: 20 ms unless set.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Negative.</exception>
+    public TimeSpan Tolerance
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+            field = value;
+        }
+    } = TimeSpan.FromMilliseconds(20);
+
+    /// <summary>
+    /// How far an input may fall behind the one furthest ahead before the mix goes on without it; null, as unless set, to wait
+    /// for every input. What it pushes later for time already mixed is dropped. For live sources, one of which may deliver
+    /// nothing for a while, as a loopback capture does while nothing plays.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Negative.</exception>
+    public TimeSpan? MaxWait
+    {
+        get;
+        init
+        {
+            if (value < TimeSpan.Zero)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The wait is not negative.");
+            }
+
+            field = value;
+        }
     }
 
     /// <summary>Raised for each mixed block, on the thread that pushed, valid for the call only.</summary>
@@ -127,7 +167,7 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
                 throw new ArgumentException($"Input {input} takes {item.Format}, not {frame.Format}.", nameof(frame));
             }
 
-            _origin ??= frame.Timestamp;
+            Place(item, frame);
             if (item.Converter is { } converter)
             {
                 converter.Convert(frame, (in AudioFrame converted) => Queue(item, converted));
@@ -194,9 +234,70 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
         }
     }
 
+    // Says where the samples of this block go: on from the ones before, or, when its timestamp is further from that than the
+    // tolerance, after a silence or over what is already there, which is then dropped.
+    private void Place(Input input, in AudioFrame frame)
+    {
+        var rate = input.Format.SampleRate;
+        var at = (long)Math.Round(frame.Timestamp.TotalSeconds * rate);
+        if (input.End is null)
+        {
+            input.End = (long)Math.Round(frame.Timestamp.TotalSeconds * _output.SampleRate);
+        }
+        else if (Math.Abs(at - input.Expected) <= Tolerance.TotalSeconds * rate)
+        {
+            at = input.Expected;
+        }
+        else
+        {
+            var shift = (long)Math.Round((at - input.Expected) * (double)_output.SampleRate / rate);
+            if (shift > 0)
+            {
+                var cancelled = Math.Min(input.Skip, shift);
+                input.Skip -= cancelled;
+                input.End += shift - cancelled;
+            }
+            else
+            {
+                input.Skip -= shift;
+            }
+        }
+
+        input.Expected = at + frame.SampleCount;
+    }
+
     // What the resampler gives is F32 at the mix's rate and channels.
-    private static void Queue(Input input, in AudioFrame frame) =>
-        input.Samples.AddRange(MemoryMarshal.Cast<byte, float>(frame.Interleaved));
+    private void Queue(Input input, in AudioFrame frame)
+    {
+        if (input.End is not { } start)
+        {
+            return;
+        }
+
+        var channels = _output.Channels;
+        var samples = MemoryMarshal.Cast<byte, float>(frame.Interleaved);
+        var overlap = (int)Math.Min(input.Skip, samples.Length / channels);
+        input.Skip -= overlap;
+        samples = samples[(overlap * channels)..];
+
+        var count = samples.Length / channels;
+        input.End = start + count;
+
+        // What was mixed without this input is too late.
+        var late = (int)Math.Clamp((_position ?? start) - start, 0, count);
+        if (late == count)
+        {
+            return;
+        }
+
+        var last = input.Segments.Count > 0 ? input.Segments[^1] : null;
+        if (last is null || last.Start + (last.Samples.Count / channels) != start + late)
+        {
+            input.Segments.Add(last = new Segment(start + late));
+        }
+
+        last.Samples.AddRange(samples[(late * channels)..]);
+    }
 
     private Input Find(int input)
     {
@@ -205,7 +306,7 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
         return _inputs[input];
     }
 
-    private static void End(Input input)
+    private void End(Input input)
     {
         if (input.Ended)
         {
@@ -221,52 +322,66 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
         var channels = _output.Channels;
         while (true)
         {
-            var running = _inputs.Where(i => !i.Ended).ToList();
-            int frames;
-            if (running.Count > 0)
+            var queued = _inputs.Where(i => i.Segments.Count > 0).ToList();
+            if (queued.Count == 0)
             {
-                if (running.Any(i => i.Samples.Count < _block * channels))
+                return;
+            }
+
+            var position = _position ?? queued.Min(i => i.Segments[0].Start);
+            var end = position + _block;
+            var latest = _inputs.Max(i => i.End ?? long.MinValue);
+            var frames = _block;
+            if (_inputs.Any(i => !i.Ended))
+            {
+                var wait = MaxWait is { } limit ? (long)(limit.TotalSeconds * _output.SampleRate) : long.MaxValue;
+                if (latest < end || _inputs.Any(i => !i.Ended && !(i.End >= end) && latest - end < wait))
                 {
                     return;
                 }
-
-                frames = _block;
             }
             else
             {
-                var most = _inputs.Count == 0 ? 0 : _inputs.Max(i => i.Samples.Count) / channels;
-                if (most == 0)
-                {
-                    return;
-                }
-
-                frames = Math.Min(_block, most);
+                frames = (int)Math.Min(_block, latest - position);
             }
 
             var sum = new float[frames * channels];
-            foreach (var item in _inputs)
+            foreach (var item in queued)
             {
-                var taken = Math.Min(item.Samples.Count, sum.Length);
-                if (!item.Muted)
+                while (item.Segments.Count > 0 && item.Segments[0].Start < position + frames)
                 {
-                    var gain = (float)item.Volume;
-                    for (var i = 0; i < taken; i++)
+                    var segment = item.Segments[0];
+                    var offset = (int)(segment.Start - position) * channels;
+                    var taken = Math.Min(segment.Samples.Count, sum.Length - offset);
+                    if (!item.Muted)
                     {
-                        sum[i] += item.Samples[i] * gain;
+                        var gain = (float)item.Volume;
+                        for (var i = 0; i < taken; i++)
+                        {
+                            sum[offset + i] += segment.Samples[i] * gain;
+                        }
                     }
-                }
 
-                item.Samples.RemoveRange(0, taken);
+                    segment.Samples.RemoveRange(0, taken);
+                    segment.Start += taken / channels;
+                    if (segment.Samples.Count > 0)
+                    {
+                        break;
+                    }
+
+                    item.Segments.RemoveAt(0);
+                }
             }
 
-            Raise(sum, frames);
+            _position = position + frames;
+            Raise(sum, position, frames);
         }
     }
 
-    private void Raise(float[] sum, int frames)
+    private void Raise(float[] sum, long position, int frames)
     {
-        var at = _origin!.Value + TimeSpan.FromTicks(_produced * TimeSpan.TicksPerSecond / _output.SampleRate);
-        _produced += frames;
+        // Int128: a clock that has run for months, in samples, times the ticks in a second does not fit in 64 bits.
+        var at = TimeSpan.FromTicks((long)((Int128)position * TimeSpan.TicksPerSecond / _output.SampleRate));
         if (FrameMixed is not { } handler)
         {
             return;
@@ -305,6 +420,21 @@ public sealed unsafe class MediaFoundationAudioMixer : IDisposable
         public bool Muted { get; set; }
 
         public bool Ended { get; set; }
+
+        // Where the next block is expected, in samples of the input's rate, and where its samples go, in the output's.
+        public long Expected { get; set; }
+
+        public long? End { get; set; }
+
+        // Samples of the output's rate still to be dropped as overlapping what was there.
+        public long Skip { get; set; }
+
+        public List<Segment> Segments { get; } = [];
+    }
+
+    private sealed class Segment(long start)
+    {
+        public long Start { get; set; } = start;
 
         public List<float> Samples { get; } = [];
     }

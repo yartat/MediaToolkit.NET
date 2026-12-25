@@ -38,7 +38,7 @@ ADDED: Media Foundation transcoder burns in a .srt or .vtt file given as a secon
 Subtitles inside the input are still not read. Direct3D transcoding is not used for such a job.
 
 ADDED: MediaFoundationAudioMixer (several audio inputs into one stream, volume and mute per input). Measured on pure tones.
-Inputs are added by position in the stream, not by timestamp; a mix waits for every input that has not ended.
+Inputs are added by timestamp (Tolerance, 20 ms); a mix waits for every input that has not ended unless MaxWait is set.
 
 ADDED: MidiOutput and MidiInput (WinMM ports) and MidiMessage. Output is heard in a test on Windows' own synthesiser.
 Input has not received a message here (no input port on the test machine). No system exclusive input.
