@@ -26,7 +26,8 @@ public sealed class MediaPlayerFactAttribute : FactAttribute
     public MediaPlayerFactAttribute() =>
         Skip = !OperatingSystem.IsWindows() ? "The Media Foundation player is Windows only."
             : !MediaFoundationRecorder.HasVideoEncoder() ? "There is no video encoder to make the test media with."
-            : null;
+            // With no sound output the engine's clock is not dependable: on a hosted runner different tests failed in each run.
+            : new AudioOutputFactAttribute().Skip;
 }
 
 /// <summary>A theory with the needs of <see cref="MediaPlayerFactAttribute"/>.</summary>

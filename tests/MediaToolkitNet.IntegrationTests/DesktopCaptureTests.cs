@@ -57,10 +57,10 @@ public sealed class DesktopVideoCardFactAttribute : FactAttribute
             return;
         }
 
-        using var capture = new DesktopCapture(0);
-        if (capture.Device.Adapter.VendorId == Microsoft)
+        // Asked of the list, not of a capture: attributes of one output are made while another of them still duplicates it.
+        if (GpuDevice.GetAdapters().FirstOrDefault(a => a.Outputs > 0) is { VendorId: Microsoft } adapter)
         {
-            Skip = $"the monitor hangs on {capture.Device.Adapter.Name}, which is no graphics card.";
+            Skip = $"the monitor hangs on {adapter.Name}, which is no graphics card.";
         }
     }
 }
