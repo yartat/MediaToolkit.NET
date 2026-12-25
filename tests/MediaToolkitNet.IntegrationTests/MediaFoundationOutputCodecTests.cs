@@ -18,7 +18,7 @@ namespace MediaToolkitNet.IntegrationTests;
 
 /// <summary>The other codecs Windows encodes, each read back by FFmpeg.</summary>
 [SupportedOSPlatform("windows10.0.19041")]
-public unsafe class MediaFoundationOutputCodecTests
+public class MediaFoundationOutputCodecTests
 {
     private static readonly AudioFormat Sound = new(48000, 2, SampleFormat.S16);
 
@@ -123,7 +123,7 @@ public unsafe class MediaFoundationOutputCodecTests
     }
 
     [MediaPlayerFact]
-    public void TheRecorderRefusesWhatItWouldHaveToChangeAndWritesLosslessFrom32Bits()
+    public unsafe void TheRecorderRefusesWhatItWouldHaveToChangeAndWritesLosslessFrom32Bits()
     {
         using var media = new TestMedia();
         using var scope = new AssertionScope();
@@ -191,7 +191,7 @@ public unsafe class MediaFoundationOutputCodecTests
         return text.Contains("(24 bit)") ? 24 : text.Contains("s32") ? 32 : text.Contains("s16") ? 16 : 0;
     }
 
-    private static void Record(string path, AudioEncodingSettings settings)
+    private static unsafe void Record(string path, AudioEncodingSettings settings)
     {
         using var recorder = new MediaFoundationRecorder(path);
         var stream = recorder.AddAudioStream(settings);

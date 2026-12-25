@@ -14,7 +14,7 @@ namespace MediaToolkitNet.IntegrationTests;
 /// </summary>
 public class IntelDriverUnloadTests
 {
-    [Fact]
+    [WindowsFact]
     public void TheIntelLibraryStaysLoadedAfterTheDeviceIsGone()
     {
         var outcome = ChildProbe.Run("intel-driver-unload", "-");

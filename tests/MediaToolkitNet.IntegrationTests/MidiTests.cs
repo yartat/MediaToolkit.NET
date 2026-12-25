@@ -87,7 +87,7 @@ public class MidiTests
         make.Should().Throw<ArgumentOutOfRangeException>();
     }
 
-    [Fact]
+    [WindowsFact]
     public void PortsAreNumberedFromZeroAndNamed()
     {
         var devices = MidiOutput.GetDevices().Concat(MidiInput.GetDevices()).ToList();
@@ -95,7 +95,7 @@ public class MidiTests
         devices.Should().OnlyContain(d => d.Index >= 0 && d.Name.Length > 0);
     }
 
-    [Fact]
+    [WindowsFact]
     public void APortThatIsNotThereIsRefusedByName()
     {
         var open = () => new MidiOutput(new MidiDevice(99, "Not there"));
