@@ -1,4 +1,4 @@
-MediaToolkit.NET 2.1.0 - converters and stream copy in the Windows backend.
+MediaToolkit.NET 2.1.0 - graphics card frames, player, mixer, MIDI, converters and stream copy in the Windows backend.
 
 ADDED TO MediaToolkitNet.Windows: MediaFoundationVideoConverter changes the pixel format and size of a VideoFrame (NV12,
 YUY2, I420, BGR24, BGRA; UYVY as input; the picture is stretched, the frame rate kept), and MediaFoundationAudioConverter
@@ -58,10 +58,11 @@ FIXED: an Intel graphics driver (32.0.101.6790) unloads IntelControlLib.dll with
 end the process with 0xc0000409. A device the library makes now keeps that DLL loaded. The crash came at random and was
 not reproduced on demand.
 
-The other packages have no changes and are released under the same version.
+Apart from MediaCodec.Alac and Wma (in Abstractions and the FFmpeg backend), the other packages have no changes and are
+released under the same version.
 
-TESTED on Windows 11: each format pair above, padded and bottom-up input, rate and channel conversion, and a camera and a
-microphone through the sample's convert command.
+TESTED on Windows 11, the converters: each format pair above, padded and bottom-up input, rate and channel conversion, and
+a camera and a microphone through the sample's convert command. What was tried of the rest is said beside each entry.
 
-NOT INCLUDED: deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio,
-texture frames into the FFmpeg encoders or the transcoder, and use inside the player. Speed was not compared.
+NOT INCLUDED in the converters: deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio, and use inside
+the player. Texture frames do not go into the FFmpeg encoders or the transcoder. Speed was not compared.

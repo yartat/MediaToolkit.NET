@@ -244,9 +244,11 @@ Beyond the shared interfaces, each backend offers what its stack does:
   (`WasapiMode`), converters for frames and sound (`MediaFoundationVideoConverter`,
   `MediaFoundationAudioConverter`, `D3D11VideoConverter` on a chosen graphics card), volume, sessions and device events (`AudioEndpointVolume`,
   `AudioSession`, `AudioDeviceNotifications`), camera controls, a Media
-  Foundation player, prober and transcoder (with stream copy into MP4), fragmented MP4 recording, picture
-  files (`ImageFiles`), thumbnails and file properties (`ShellThumbnails`,
-  `ShellProperties`).
+  Foundation player (into a window, with subtitles and an audio filter of your
+  own), prober and transcoder (with stream copy into MP4 and subtitle burn-in),
+  fragmented MP4 recording, an audio mixer (`MediaFoundationAudioMixer`), MIDI
+  ports (`MidiOutput`, `MidiInput`), picture files (`ImageFiles`), thumbnails and
+  file properties (`ShellThumbnails`, `ShellProperties`).
 - **mpv:** `MpvNode` properties and commands, tracks, chapters and metadata,
   property observation, hooks, asynchronous commands, reading from a .NET
   `Stream` and screenshots.

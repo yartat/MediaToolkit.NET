@@ -2,7 +2,8 @@
 
 Native Windows APIs only: what `MediaToolkitNet.Windows` does with them. Playback, recording and transcoding through FFmpeg,
 mpv or GStreamer do not count here. "Full" means the main APIs; driver-level and niche interfaces are not listed. What the
-library covers was checked against the code on 2026-12-19; "no" means the backend does not offer it.
+library covers was checked against the code on 2026-12-19, and rows have been updated with the features added since; "no"
+means the backend does not offer it.
 
 Status: **yes** implemented, **partial** some of it, **no** not at all.
 
@@ -140,8 +141,5 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 3. The D3D11 hardware path: decoding and video processor without copies. Large, buys speed. In the transcoder, behind
    `direct3D: true`, until the driver crashes are understood.
 4. ~~Cursor and dirty rectangles in `DesktopCapture`~~ done (see Screen capture).
-
-Proposed next, not yet agreed:
-
-5. ~~Stream copy without re-encoding~~ done (see Encoding); the missing codecs remain.
-6. Video output into a window and the player's controls.
+5. ~~Stream copy without re-encoding~~ done (see Conversion: codecs and containers); AV1 and VP9 output remain.
+6. ~~Video output into a window and the player's controls~~ done (see Playback).
