@@ -163,6 +163,54 @@ internal unsafe partial interface IWICMetadataQueryReader
 }
 
 [GeneratedComInterface]
+[Guid("A721791A-0DEF-4d06-BD91-2118BF1DB10B")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IWICMetadataQueryWriter : IWICMetadataQueryReader
+{
+    [PreserveSig]
+    int SetMetadataByName([MarshalAs(UnmanagedType.LPWStr)] string name, byte* value);
+
+    [PreserveSig]
+    int RemoveMetadataByName([MarshalAs(UnmanagedType.LPWStr)] string name);
+}
+
+[GeneratedComInterface]
+[Guid("00000040-a8f2-4877-ba0a-fd2b6645fb94")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IWICPalette
+{
+    [PreserveSig]
+    int InitializePredefined(int paletteType, int addTransparentColor);
+
+    [PreserveSig]
+    int InitializeCustom(uint* colors, uint count);
+
+    [PreserveSig]
+    int InitializeFromBitmap(IWICBitmapSource source, uint count, int addTransparentColor);
+
+    [PreserveSig]
+    int InitializeFromPalette(IWICPalette palette);
+
+    [PreserveSig]
+    int GetType(int* paletteType);
+
+    [PreserveSig]
+    int GetColorCount(uint* count);
+
+    [PreserveSig]
+    int GetColors(uint count, uint* colors, uint* actualCount);
+
+    [PreserveSig]
+    int IsBlackWhite(int* isBlackWhite);
+
+    [PreserveSig]
+    int IsGrayscale(int* isGrayscale);
+
+    [PreserveSig]
+    int HasAlpha(int* hasAlpha);
+}
+
+[GeneratedComInterface]
 [Guid("3B16811B-6A43-4ec9-A813-3D930C13B940")]
 [SupportedOSPlatform("windows")]
 internal unsafe partial interface IWICBitmapFrameDecode : IWICBitmapSource

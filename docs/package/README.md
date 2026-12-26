@@ -248,7 +248,7 @@ Beyond the shared interfaces, each backend offers what its stack does:
   Foundation player (into a window, with subtitles and an audio filter of your
   own), prober and transcoder (with stream copy into MP4 and subtitle burn-in),
   fragmented MP4 recording and transcoding, an audio mixer that adds by timestamps (`MediaFoundationAudioMixer`), MIDI
-  ports (`MidiOutput`, `MidiInput`), picture files (`ImageFiles`), thumbnails and
+  ports (`MidiOutput`, `MidiInput`), picture files (`ImageFiles`) and animated GIF (`GifWriter`), thumbnails and
   file properties (`ShellThumbnails`, `ShellProperties`).
 - **mpv:** `MpvNode` properties and commands, tracks, chapters and metadata,
   property observation, hooks, asynchronous commands, reading from a .NET

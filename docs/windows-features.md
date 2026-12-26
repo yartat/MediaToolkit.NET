@@ -128,8 +128,8 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 
 | Windows feature | Description | Status | What there is, what is missing |
 |---|---|---|---|
-| Picture files (WIC) | Read and write, scale, EXIF orientation | partial | `ImageFiles` writes JPEG, PNG, TIFF and BMP; first picture only, 8 bits, no metadata written |
-| HEIF, WebP, AVIF, animated GIF | Further WIC formats | no | not tried |
+| Picture files (WIC) | Read and write, scale, EXIF orientation | partial | `ImageFiles` reads every frame or page and writes JPEG, PNG, TIFF and BMP; 8 bits, no colour profiles |
+| HEIF, WebP, AVIF, animated GIF | Further WIC formats | partial | animated GIF read and written (`GifWriter`), animated WebP read; HEIF and AVIF need the codecs from the Store; none of HEIF, WebP, AVIF is written |
 | Thumbnails (Shell) | File previews | yes | `ShellThumbnails` |
 | Tags and properties (Property System) | Title, author and the like | yes | `ShellProperties`; which formats depends on the system's handlers |
 | Speech synthesis and recognition, OCR | Adjacent APIs, not media input or output | no | |

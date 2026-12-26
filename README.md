@@ -880,7 +880,20 @@ ImageFiles.Read("photo.jpg", (in VideoFrame picture) => ImageFiles.Write("small.
 `Read` hands over BGRA with straight alpha, 8 bits a channel, turned as the file's EXIF orientation says, and scaled when a
 width, a height or both are given. It reads whatever Windows has a codec for, the first picture of a file with several, and
 applies no colour profile. `Write` takes BGRA, RGBA, BGR or RGB and chooses JPEG, PNG, TIFF or BMP by the extension; JPEG and
-BMP hold no alpha, and no metadata is written. `image` in the sample converts a file.
+BMP hold no alpha, and no metadata is written (`ShellProperties`, below, reads and writes tags).
+
+`ReadFrames` hands over every picture: the frames of an animated GIF or WebP as a viewer shows them, each with its
+`Timestamp`, or the pages of a multi-page TIFF. `GifWriter` makes an animated GIF:
+
+```csharp
+using var gif = new GifWriter("loading.gif", loops: 0);   // 0 plays for ever
+gif.Add(in frame, TimeSpan.FromMilliseconds(100));
+gif.Finish();                                             // without it no file appears
+```
+
+A GIF frame has at most 256 colours, chosen for that frame and dithered; a pixel less than half opaque is transparent; time
+is counted in hundredths of a second. Every frame is stored whole, so files are larger than a GIF optimiser would make.
+`image` in the sample converts a file, to a `.gif` with all its frames.
 
 **Thumbnails and tags** come from the Windows shell, so whatever Explorer can show or edit works:
 

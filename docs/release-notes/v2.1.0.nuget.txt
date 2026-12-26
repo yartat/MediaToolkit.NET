@@ -25,6 +25,9 @@ TranscodeRequest.Remux), with trim from a key frame. Windows does not report sub
 and ignores an MP4's edit list, which delays the picture against the sound by the B-frame reordering (80 ms in tests).
 H.264 from MPEG-TS and AAC from AVI are refused.
 
+ADDED: ImageFiles.ReadFrames reads every frame of an animated GIF or WebP, and every page of a TIFF; GifWriter writes
+animated GIF (at most 256 colours a frame).
+
 ADDED: MediaFoundationTranscoder.Fragmented writes MP4 output in fragments, encoded or copied.
 
 ADDED: MediaFoundationPlayer has PlaybackRate, Loop, OutputDevice, AudioTracks and AudioTrack. Forward rates and audio
