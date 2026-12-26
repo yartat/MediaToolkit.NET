@@ -1013,7 +1013,7 @@ sound.FrameCaptured += (in AudioFrame block) =>
 Times are on the `Stopwatch` clock, and the file starts at `Start`. A picture is shown until the next one or `Stop`, a gap
 in the sound over 20 ms becomes silence, and a stream takes writes with a time or without one, not both. The sound card's
 clock is not corrected against the computer's, so a very long recording can drift. `gpu-record` in the sample records the
-screen with the system sound this way.
+screen with the system sound this way; with `mic` it mixes the microphone in through `MediaFoundationAudioMixer`, `mic 3` three times as loud.
 
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
