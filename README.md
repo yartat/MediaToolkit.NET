@@ -733,6 +733,12 @@ playing. `AudioTracks` lists the open media's sound tracks with their languages,
 take a path, with nothing to switch on: Media Foundation reads it in byte ranges and seeks in it, so the server has to answer
 `Range` requests. An address that does not answer is reported with a Windows code, after several seconds. There is no RTSP.
 
+```csharp
+using var player = new MediaFoundationPlayer();
+player.Open("http://server/movie.mp4");                      // the server has to answer Range requests
+MediaInfo info = new MediaFoundationProber().Probe("http://server/movie.mp4");
+```
+
 **Low latency and exclusive mode.** `WasapiRenderer` and `WasapiCapture` take a `WasapiMode`: `Shared` (the default),
 `LowLatencyShared` (the short periods of `IAudioClient3`, in the device's mix format) or `Exclusive` (the device alone, with
 nothing mixed or converted). In the two new modes the format asked for is used as it is or refused; `PeriodFrames` says what the
@@ -787,12 +793,29 @@ all three modes and go back to zero on `Stop`. Silence, whether added by the ren
 not counted, so a picture timed by `Position` stays with the sound across a gap. `Drain` returns when `Latency` has come to
 zero, so a `Stop` right after it cuts nothing off.
 
+```csharp
+using var renderer = new WasapiRenderer(AudioCaptureSettings.Default);
+renderer.Start();
+renderer.Write(block.GetPlane(0));     // interleaved, in the renderer's format
+TimeSpan heard = renderer.Position, queued = renderer.Latency;
+renderer.Drain();                                            // wait for the rest before Stop
+```
+
 **Transcoding on the graphics card.** `new MediaFoundationTranscoder(direct3D: true)` gives Media Foundation a Direct3D 11
 device, so that decoder, scaler and encoder pass pictures to each other without copying them to memory. On one machine a 4K
 clip scaled to 720p took 4.4 s instead of 10.8 to 13.4 s, and about 5.5 s of processor time instead of 73 to 94 s. It is off by
 default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media driver several times while such jobs ran
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
+
+```csharp
+var transcoder = new MediaFoundationTranscoder(direct3D: true);
+await transcoder.RunAsync(new TranscodeRequest("small.mp4")
+{
+    Inputs = ["4k.mp4"],
+    Streams = [OutputStream.Video(StreamSource.First(MediaStreamKind.Video), new VideoOutputSettings(MediaCodec.H264) { Width = 1280, Height = -1 })],
+});
+```
 
 **Your own audio filter in the player.** `MediaFoundationPlayer.AudioFilter` runs code of yours on every block of sound inside a
 transform that Media Foundation calls in the engine's audio path, before `AudioFrameDecoded` and before the device. The handler gets
@@ -810,6 +833,19 @@ player.Open("movie.mp4");   // set it before Open: a short file is through the t
 input and `OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video))` beside a
 re-encoded video stream. The text is plain, white with a dark outline, centred in the bottom of the frame, in any language Segoe UI
 has; styles and positions are dropped. Subtitles inside the input are still not read, and a trim keeps each cue where it was.
+
+```csharp
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("subtitled.mp4")
+{
+    Inputs = ["movie.mp4", "movie.srt"],
+    Streams =
+    [
+        OutputStream.Video(StreamSource.First(MediaStreamKind.Video), new VideoOutputSettings(MediaCodec.H264)),
+        OutputStream.Audio(StreamSource.First(MediaStreamKind.Audio), new AudioOutputSettings()),
+        OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video)),
+    ],
+});
+```
 
 **Mixing sound.** `MediaFoundationAudioMixer` adds several inputs, each in its own format, into one stream of the format
 you ask for (F32 or S16). Inputs have a volume and a mute of their own, changed while it runs; an input in another rate or
@@ -902,6 +938,8 @@ BMP hold no alpha, and no metadata is written (`ShellProperties`, below, reads a
 using var gif = new GifWriter("loading.gif", loops: 0);   // 0 plays for ever
 gif.Add(in frame, TimeSpan.FromMilliseconds(100));
 gif.Finish();                                             // without it no file appears
+
+ImageFiles.ReadFrames("animation.webp", (in VideoFrame picture) => Show(picture));   // picture.Timestamp says when
 ```
 
 A GIF frame has at most 256 colours, chosen for that frame and dithered; a pixel less than half opaque is transparent; time
@@ -950,6 +988,11 @@ that was cut off has no length of its own (Windows reports zero and cannot seek 
 transcoding or remuxing it gives an ordinary file. `.mp4`, `.m4v` and `.m4a` only; `--fragmented` in the sample.
 `new MediaFoundationTranscoder { Fragmented = true }` writes a transcode or a stream copy in fragments too, for a player
 or server that wants them; it saves nothing from a job cut short, whose output never appears.
+
+```csharp
+using var recorder = new MediaFoundationRecorder("meeting.mp4", fragmented: true);
+await new MediaFoundationTranscoder { Fragmented = true }.RunAsync(TranscodeRequest.Remux("in.mp4", "fragmented.mp4"));
+```
 
 **Converting frames and sound.** `MediaFoundationVideoConverter` changes the pixel format and size of a `VideoFrame` (the
 picture is stretched; the frame rate stays), and `MediaFoundationAudioConverter` the sample format, rate and channel count
@@ -1180,6 +1223,10 @@ from `SampleFormat` or the input. `MediaFoundationRecorder` writes the same four
 refuses any rate, channel count or bit rate the encoder does not have. AV1 and VP9 are not written: on the machine this was
 tried on, Windows' MP4 writer took neither encoder's output.
 
+```csharp
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("song.mp3") { Inputs = ["song.wav"] });
+```
+
 **Stream copy.** `OutputStream.Copy` and `TranscodeRequest.Remux` move H.264 or HEVC video and AAC, MP3 or AC-3 sound into MP4
 without decoding them, any number of sound tracks, and one stream can be copied while the other is re-encoded. A copy that is
 trimmed starts at the key frame at or before `Start`. Other codecs are refused; H.264 from MPEG-TS and AAC from AVI are not
@@ -1189,6 +1236,21 @@ the sound by the reordering delay (80 ms in the test files), re-encoded or copie
 
 The prober reads streams, codecs, sizes and duration; Media Foundation gives it no tags or chapters. The registry tries it
 after FFmpeg, GStreamer and mpv. `transcode in.mp4 out.mp4 --backend windows --vcodec Hevc --size 1280x720` tries it.
+
+```csharp
+await new MediaFoundationTranscoder().RunAsync(TranscodeRequest.Remux("in.mkv", "out.mp4"));
+
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("cut.mp4")    // the picture copied, the sound encoded again
+{
+    Inputs = ["in.mp4"],
+    Start = TimeSpan.FromSeconds(10),
+    Streams =
+    [
+        OutputStream.Copy(StreamSource.First(MediaStreamKind.Video)),
+        OutputStream.Audio(StreamSource.First(MediaStreamKind.Audio), new AudioOutputSettings()),
+    ],
+});
+```
 
 A desktop frame arrives when the desktop changes, so a still desktop sends one at the start and then nothing; the mouse pointer
 is not in the picture; the duplication is made again by itself after a mode change or the secure desktop. A monitor
