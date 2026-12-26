@@ -17,7 +17,7 @@ using MediaToolkitNet.Windows.Native;
 namespace MediaToolkitNet.Windows;
 
 /// <summary>A top-level window that can be captured.</summary>
-/// <param name="Handle">The window handle (<c>HWND</c>), which <see cref="GraphicsCapture.ForWindow"/> takes.</param>
+/// <param name="Handle">The window handle (<c>HWND</c>), which <see cref="GraphicsCapture.ForWindow(nint, int, bool, bool)"/> takes.</param>
 /// <param name="Title">The window's title.</param>
 /// <param name="ProcessId">The process that owns it.</param>
 /// <param name="X">Left edge on the virtual desktop.</param>
@@ -62,6 +62,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     private readonly bool _border;
     private readonly TimeSpan _interval;
     private readonly int _frameRate;
+    private readonly bool _ownsDevice;
 
     private ComRef<IGraphicsCaptureItem> _item;
     private ComRef<ID3D11Device> _device;
@@ -72,6 +73,8 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     private ComRef<ID3D11Texture2D> _staging;
     private uint _stagingWidth;
     private uint _stagingHeight;
+    private ComPtr _texture;
+    private (int Width, int Height) _textureSize;
     private int _poolWidth;
     private int _poolHeight;
     private Thread? _worker;
@@ -80,7 +83,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     private bool _closedRaised;
     private bool _disposed;
 
-    private GraphicsCapture(nint window, nint monitor, int frameRate, bool captureCursor, bool showBorder)
+    private GraphicsCapture(GpuDevice? device, nint window, nint monitor, int frameRate, bool captureCursor, bool showBorder)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameRate);
         if (!IsSupported)
@@ -98,6 +101,8 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         {
             Ole32.Initialize();
             CreateItem(window, monitor);
+            _ownsDevice = device is null;
+            Device = device ?? new GpuDevice();
             CreateDevice();
             SizeInt32 size;
             HResult.ThrowIfFailed(_item.Value.GetSize(&size), "IGraphicsCaptureItem::get_Size");
@@ -137,6 +142,12 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         }
     }
 
+    /// <summary>
+    /// The device the frames are captured on: the one given, else one of the capture's own on the first adapter,
+    /// disposed with it.
+    /// </summary>
+    public GpuDevice Device { get; } = null!;
+
     /// <summary>The name Windows gives the captured item: a window's title, or the monitor's name.</summary>
     public string Title { get; private set; } = string.Empty;
 
@@ -146,11 +157,25 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     /// <inheritdoc />
     public IReadOnlyList<VideoFormat> SupportedFormats => [Format];
 
+    /// <summary>
+    /// When the picture of the frame being handled was shown, on the <see cref="System.Diagnostics.Stopwatch"/> clock
+    /// (<c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>), which is what
+    /// <see cref="MediaFoundationRecorder"/>'s timed writes take; null before the first frame. It is Windows' time for the
+    /// frame, which can be the screen refresh a few milliseconds ahead.
+    /// </summary>
+    public TimeSpan? FrameClockTime { get; private set; }
+
     /// <inheritdoc />
     public event VideoFrameHandler? FrameCaptured;
 
     /// <inheritdoc />
     public event EventHandler<MediaToolkitNetException>? Failed;
+
+    /// <summary>
+    /// Like <see cref="FrameCaptured"/>, with the picture in a texture on <see cref="Device"/>: nothing is read back to
+    /// memory unless <see cref="FrameCaptured"/> is also subscribed, which is then raised second.
+    /// </summary>
+    public event GpuFrameHandler? TextureCaptured;
 
     /// <summary>Raised, from the capture thread, when the captured window has been destroyed. The capture then stops delivering.</summary>
     public event EventHandler? Closed;
@@ -185,7 +210,24 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             throw new ArgumentException($"0x{window:X} is not a window.", nameof(window));
         }
 
-        return new GraphicsCapture(window, 0, frameRate, captureCursor, showBorder);
+        return new GraphicsCapture(null, window, 0, frameRate, captureCursor, showBorder);
+    }
+
+    /// <summary>Captures a window on a device of your own, which the capture does not dispose.</summary>
+    /// <param name="device">The device the frames are captured on.</param>
+    /// <param name="window">The window handle.</param>
+    /// <param name="frameRate">The most frames a second delivered.</param>
+    /// <param name="captureCursor">Whether the mouse pointer is drawn into the picture.</param>
+    /// <param name="showBorder">Whether Windows draws its border round the window while it is captured.</param>
+    public static GraphicsCapture ForWindow(GpuDevice device, nint window, int frameRate = 30, bool captureCursor = true, bool showBorder = true)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (Wgc.IsWindow(window) == 0)
+        {
+            throw new ArgumentException($"0x{window:X} is not a window.", nameof(window));
+        }
+
+        return new GraphicsCapture(device, window, 0, frameRate, captureCursor, showBorder);
     }
 
     /// <summary>Captures a monitor, the same one <see cref="DesktopCapture"/> takes with that index.</summary>
@@ -196,7 +238,20 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     public static GraphicsCapture ForMonitor(int outputIndex = 0, int frameRate = 30, bool captureCursor = true, bool showBorder = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(outputIndex);
-        return new GraphicsCapture(0, DesktopCapture.GetMonitorHandle(outputIndex), frameRate, captureCursor, showBorder);
+        return new GraphicsCapture(null, 0, DesktopCapture.GetMonitorHandle(outputIndex), frameRate, captureCursor, showBorder);
+    }
+
+    /// <summary>Captures a monitor on a device of your own, which the capture does not dispose.</summary>
+    /// <param name="device">The device the frames are captured on.</param>
+    /// <param name="outputIndex">Which monitor, as numbered by <see cref="DesktopCapture.GetOutputs"/>.</param>
+    /// <param name="frameRate">The most frames a second delivered.</param>
+    /// <param name="captureCursor">Whether the mouse pointer is drawn into the picture.</param>
+    /// <param name="showBorder">Whether Windows draws its border round the monitor while it is captured.</param>
+    public static GraphicsCapture ForMonitor(GpuDevice device, int outputIndex = 0, int frameRate = 30, bool captureCursor = true, bool showBorder = true)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentOutOfRangeException.ThrowIfNegative(outputIndex);
+        return new GraphicsCapture(device, 0, DesktopCapture.GetMonitorHandle(outputIndex), frameRate, captureCursor, showBorder);
     }
 
     /// <inheritdoc />
@@ -260,6 +315,21 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     public bool TryGrab(TimeSpan timeout, VideoFrameHandler handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        return Grab(timeout, handler, null);
+    }
+
+    /// <summary>Like <see cref="TryGrab"/>, with the picture in a texture on <see cref="Device"/>.</summary>
+    /// <param name="timeout">How long to wait.</param>
+    /// <param name="handler">Gets the frame, which is valid only during the call.</param>
+    /// <returns>False when no frame came within <paramref name="timeout"/>, or the window is gone.</returns>
+    public bool TryGrabTexture(TimeSpan timeout, GpuFrameHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        return Grab(timeout, null, handler);
+    }
+
+    private bool Grab(TimeSpan timeout, VideoFrameHandler? memory, GpuFrameHandler? gpu)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (IsRunning)
         {
@@ -278,7 +348,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
                     return false;
                 }
 
-                if (NextFrame(handler, throttle: false))
+                if (NextFrame(memory, gpu, throttle: false))
                 {
                     return true;
                 }
@@ -304,6 +374,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         lock (_gate)
         {
             _staging.Dispose();
+            _texture.Dispose();
             if (!_pool.IsNull)
             {
                 Wgc.Close(_pool);
@@ -314,6 +385,10 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             _direct3DDevice.Dispose();
             _context.Dispose();
             _device.Dispose();
+            if (_ownsDevice)
+            {
+                Device?.Dispose();
+            }
         }
     }
 
@@ -400,17 +475,13 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
         _item = ComRef<IGraphicsCaptureItem>.Adopt(item);
     }
 
-    // A Direct3D 11 device with BGRA support on the default adapter, wrapped as the WinRT IDirect3DDevice.
+    // References of the capture's own to the device and its context, and the device wrapped as the WinRT IDirect3DDevice.
     private void CreateDevice()
     {
-        void* device;
-        void* context;
-        int level;
-        HResult.ThrowIfFailed(
-            Dxgi.D3D11CreateDevice(null, 1, 0, Dxgi.CreateDeviceBgraSupport, null, 0, Dxgi.SdkVersion, &device, &level, &context),
-            "D3D11CreateDevice");
-        _device = ComRef<ID3D11Device>.Adopt(device);
-        _context = ComRef<ID3D11DeviceContext>.Adopt(context);
+        Com.AddRef(Device.Device);
+        _device = ComRef<ID3D11Device>.Adopt(Device.Device);
+        Com.AddRef(Device.Context);
+        _context = ComRef<ID3D11DeviceContext>.Adopt(Device.Context);
 
         using var dxgiDevice = _device.As<IDXGIDevice>();
         void* wrapped;
@@ -496,8 +567,14 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
                     return;
                 }
 
-                var handler = FrameCaptured;
-                if (!NextFrame(handler is null ? static (in VideoFrame _) => { } : handler.Invoke, throttle: true))
+                VideoFrameHandler? memory = FrameCaptured;
+                var gpu = TextureCaptured;
+                if (memory is null && gpu is null)
+                {
+                    memory = static (in VideoFrame _) => { };
+                }
+
+                if (!NextFrame(memory, gpu, throttle: true))
                 {
                     Thread.Sleep(pause);
                 }
@@ -532,7 +609,7 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     }
 
     // Takes the next frame the pool has, follows a change of size, and hands it over unless it comes too soon.
-    private bool NextFrame(VideoFrameHandler handler, bool throttle)
+    private bool NextFrame(VideoFrameHandler? memory, GpuFrameHandler? gpu, bool throttle)
     {
         void* framePointer;
         HResult.ThrowIfFailed(_pool.Value.TryGetNextFrame(&framePointer), "IDirect3D11CaptureFramePool::TryGetNextFrame");
@@ -576,7 +653,10 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             HResult.ThrowIfFailed(access.Value.GetInterface(&iid, &texture), "IDirect3DDxgiInterfaceAccess::GetInterface");
             using var texturePtr = ComRef<ID3D11Texture2D>.Adopt(texture);
 
-            if (!Deliver(texturePtr, content.Width, content.Height, now, handler))
+            long shown;
+            HResult.ThrowIfFailed(frame.Value.GetSystemRelativeTime(&shown), "IDirect3D11CaptureFrame::get_SystemRelativeTime");
+            FrameClockTime = TimeSpan.FromTicks(shown);
+            if (!Deliver(texturePtr, content.Width, content.Height, now, memory, gpu))
             {
                 return false;
             }
@@ -599,7 +679,8 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
     // D3D11_TEXTURE2D_DESC: Width 0, Height 4, MipLevels 8, ArraySize 12, Format 16, SampleDesc.Count 20, .Quality 24,
     // Usage 28, BindFlags 32, CPUAccessFlags 36, MiscFlags 40; 44 bytes.
     // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8, UINT DepthPitch 12; 16 bytes.
-    private bool Deliver(ComRef<ID3D11Texture2D> texture, int width, int height, TimeSpan timestamp, VideoFrameHandler handler)
+    private bool Deliver(
+        ComRef<ID3D11Texture2D> texture, int width, int height, TimeSpan timestamp, VideoFrameHandler? memory, GpuFrameHandler? gpu)
     {
         var description = stackalloc uint[11];
         texture.Value.GetDesc(description);
@@ -616,11 +697,25 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             return false;
         }
 
-        EnsureStaging(description);
-        _context.Value.CopyResource(_staging.Pointer, texture.Pointer);
+        if (gpu is not null)
+        {
+            HandTexture(texture.Pointer, width, height, timestamp, gpu);
+        }
+
+        // The texture handler may have disposed the capture.
+        if (memory is null || _disposed)
+        {
+            return true;
+        }
 
         var mapped = stackalloc byte[16];
-        HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
+        lock (Device.Gate)
+        {
+            EnsureStaging(description);
+            _context.Value.CopyResource(_staging.Pointer, texture.Pointer);
+            HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
+        }
+
         try
         {
             var data = *(byte**)mapped;
@@ -634,12 +729,45 @@ public sealed unsafe class GraphicsCapture : IVideoCapture
             }
 
             var frame = new VideoFrame(format, timestamp, data, (int)stride);
-            handler(in frame);
+            memory(in frame);
             return true;
         }
         finally
         {
-            _context.Value.Unmap(_staging.Pointer, 0);
+            lock (Device.Gate)
+            {
+                _context.Value.Unmap(_staging.Pointer, 0);
+            }
+        }
+    }
+
+    // The picture alone, in a texture of the capture's own: the pool's goes back to Windows with the frame.
+    private void HandTexture(void* source, int width, int height, TimeSpan timestamp, GpuFrameHandler handler)
+    {
+        lock (Device.Gate)
+        {
+            if (_texture.IsNull || _textureSize != (width, height))
+            {
+                _texture.Dispose();
+                _texture = new ComPtr(Device.CreateTexture(width, height, Dxgi.FormatB8G8R8A8, Dxgi.UsageDefault, Dxgi.BindRenderTarget, 0));
+                _textureSize = (width, height);
+            }
+
+            // D3D11_BOX: left, top, front, right, bottom, back.
+            var box = stackalloc uint[6] { 0, 0, 0, (uint)width, (uint)height, 1 };
+            _context.Value.CopySubresourceRegion(_texture.Pointer, 0, 0, 0, 0, source, 0, box);
+        }
+
+        // Kept alive until the handler returns, whatever it disposes.
+        var texture = _texture.Pointer;
+        Com.AddRef(texture);
+        try
+        {
+            handler(new GpuFrame(Device, (nint)texture, new VideoFormat(width, height, PixelFormat.Bgra32, _frameRate), timestamp));
+        }
+        finally
+        {
+            Com.Release(texture);
         }
     }
 

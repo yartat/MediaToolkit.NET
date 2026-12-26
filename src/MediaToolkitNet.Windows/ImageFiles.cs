@@ -20,7 +20,7 @@ public static unsafe class ImageFiles
     /// <summary>
     /// Hands over a picture file as BGRA with straight alpha, 8 bits a channel, turned as its orientation tag says. What can be
     /// read depends on the codecs installed in Windows; JPEG, PNG, TIFF, BMP and GIF always can. Only the first picture of a
-    /// file that holds several is read, and colour profiles are not applied.
+    /// file that holds several is read (see <see cref="ReadFrames"/>), and colour profiles are not applied.
     /// </summary>
     /// <param name="path">The file.</param>
     /// <param name="handler">Gets the picture, which is valid only during the call.</param>
@@ -43,7 +43,7 @@ public static unsafe class ImageFiles
         }
         catch (ComException ex)
         {
-            throw new MediaToolkitNetException("windows", $"{path} cannot be read as a picture: {ex.Message}", ex.HResultCode);
+            throw Unreadable(path, ex);
         }
 
         fixed (byte* data = pixels)
@@ -51,6 +51,65 @@ public static unsafe class ImageFiles
             var frame = new VideoFrame(new VideoFormat(width, height, PixelFormat.Bgra32, 0), TimeSpan.Zero, data, width * 4);
             handler(in frame);
         }
+    }
+
+    /// <summary>
+    /// Hands over every picture of a file in order, each as <see cref="Read"/> would give it. A frame of an animated GIF or
+    /// WebP is what a viewer shows at that moment, composed from the parts the file stores, and its
+    /// <see cref="VideoFrame.Timestamp"/> says when it appears. A page of a file of still pictures, such as a multi-page TIFF,
+    /// keeps its own size and has a timestamp of zero.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    /// <param name="handler">Gets each picture, which is valid only during the call.</param>
+    /// <param name="width">The width wanted; 0 keeps each picture's, or follows <paramref name="height"/> in proportion.</param>
+    /// <param name="height">The height wanted; 0 keeps each picture's, or follows <paramref name="width"/> in proportion.</param>
+    /// <returns>How long one pass of an animation lasts; zero for still pictures.</returns>
+    /// <exception cref="FileNotFoundException">There is no such file.</exception>
+    /// <exception cref="MediaToolkitNetException">The file is not a picture Windows can read.</exception>
+    public static TimeSpan ReadFrames(string path, VideoFrameHandler handler, int width = 0, int height = 0)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        ArgumentOutOfRangeException.ThrowIfNegative(width);
+        ArgumentOutOfRangeException.ThrowIfNegative(height);
+        var full = Shell.FullPath(path);
+        Ole32.Initialize();
+
+        PictureSequence opened;
+        try
+        {
+            opened = new PictureSequence(full);
+        }
+        catch (ComException ex)
+        {
+            throw Unreadable(path, ex);
+        }
+
+        using var sequence = opened;
+        var at = TimeSpan.Zero;
+        for (uint index = 0; index < sequence.Count; index++)
+        {
+            byte[] pixels;
+            int wide, high;
+            TimeSpan duration;
+            try
+            {
+                (pixels, wide, high, duration) = sequence.Read(index, width, height);
+            }
+            catch (ComException ex)
+            {
+                throw Unreadable(path, ex);
+            }
+
+            fixed (byte* data = pixels)
+            {
+                var frame = new VideoFrame(new VideoFormat(wide, high, PixelFormat.Bgra32, 0), at, data, wide * 4);
+                handler(in frame);
+            }
+
+            at += duration;
+        }
+
+        return at;
     }
 
     /// <summary>
@@ -85,6 +144,19 @@ public static unsafe class ImageFiles
         }
 
         var format = frame.Format;
+        var (source, alpha, pixels, stride) = Packed(in frame);
+
+        var target = alpha && (container == Wic.ContainerPng || container == Wic.ContainerTiff) ? Wic.Bgra32 : Wic.Bgr24;
+        Ole32.Initialize();
+        using var partial = PartialOutput.Begin(path);
+        Encode(partial.Path, container, pixels, format.Width, format.Height, stride, source, target, quality);
+        partial.Commit();
+    }
+
+    // The frame may be bottom-up or padded; an encoder gets rows from the top, packed.
+    internal static (Guid Format, bool Alpha, byte[] Pixels, int Stride) Packed(in VideoFrame frame)
+    {
+        var format = frame.Format;
         var (source, alpha) = format.PixelFormat switch
         {
             PixelFormat.Bgra32 => (Wic.Bgra32, true),
@@ -96,17 +168,14 @@ public static unsafe class ImageFiles
         ArgumentOutOfRangeException.ThrowIfLessThan(format.Width, 1, nameof(frame));
         ArgumentOutOfRangeException.ThrowIfLessThan(format.Height, 1, nameof(frame));
 
-        // The frame may be bottom-up or padded; the encoder gets rows from the top, packed.
         var stride = format.PixelFormat.MinimumStride(format.Width, 0);
         var pixels = new byte[checked(stride * format.Height)];
         frame.CopyPlaneTo(0, pixels);
-
-        var target = alpha && (container == Wic.ContainerPng || container == Wic.ContainerTiff) ? Wic.Bgra32 : Wic.Bgr24;
-        Ole32.Initialize();
-        using var partial = PartialOutput.Begin(path);
-        Encode(partial.Path, container, pixels, format.Width, format.Height, stride, source, target, quality);
-        partial.Commit();
+        return (source, alpha, pixels, stride);
     }
+
+    private static MediaToolkitNetException Unreadable(string path, ComException ex) =>
+        new("windows", $"{path} cannot be read as a picture: {ex.Message}", ex.HResultCode);
 
     private static (byte[] Pixels, int Width, int Height) Decode(string path, int width, int height)
     {
@@ -119,10 +188,24 @@ public static unsafe class ImageFiles
         using var decoder = ComRef<IWICBitmapDecoder>.Adopt(raw);
         HResult.ThrowIfFailed(decoder.Value.GetFrame(0, &raw), "IWICBitmapDecoder::GetFrame");
         using var stored = ComRef<IWICBitmapFrameDecode>.Adopt(raw);
-        using var converted = Wic.Convert(wic, stored.Value, Wic.Bgra32);
-        using var turned = Turn(wic, converted.Value, Orientation(stored.Value));
+        return Render(wic, stored.Value, width, height);
+    }
+
+    // A decoded picture as BGRA, upright and at the size asked.
+    private static (byte[] Pixels, int Width, int Height) Render(
+        IWICImagingFactory wic, IWICBitmapFrameDecode stored, int width, int height)
+    {
+        using var converted = Wic.Convert(wic, stored, Wic.Bgra32);
+        using var turned = Turn(wic, converted.Value, Orientation(stored));
         IWICBitmapSource upright = turned.IsNull ? converted.Value : turned.Value;
 
+        return Scale(wic, upright, width, height);
+    }
+
+    private static (byte[] Pixels, int Width, int Height) Scale(
+        IWICImagingFactory wic, IWICBitmapSource upright, int width, int height)
+    {
+        void* raw;
         var (storedWidth, storedHeight) = Wic.Size(upright);
         var wantedWidth = width != 0 ? width : height != 0 ? Proportion(height, storedWidth, storedHeight) : checked((int)storedWidth);
         var wantedHeight = height != 0 ? height : width != 0 ? Proportion(width, storedHeight, storedWidth) : checked((int)storedHeight);
@@ -209,6 +292,185 @@ public static unsafe class ImageFiles
         }
 
         return rotator;
+    }
+
+    // The pictures of one file, open while they are read. A GIF stores only what changes, so its canvas is kept.
+    private sealed class PictureSequence : IDisposable
+    {
+        private readonly ComRef<IWICImagingFactory> _factory;
+        private readonly ComRef<IWICBitmapDecoder> _decoder;
+        private readonly bool _animated;
+        private readonly byte[]? _canvas;
+        private readonly int _canvasWidth;
+        private readonly int _canvasHeight;
+
+        public PictureSequence(string path)
+        {
+            _factory = Wic.Factory();
+            try
+            {
+                void* raw;
+                HResult.ThrowIfFailed(
+                    _factory.Value.CreateDecoderFromFilename(path, null, Wic.GenericRead, 0, &raw),
+                    "IWICImagingFactory::CreateDecoderFromFilename");
+                _decoder = ComRef<IWICBitmapDecoder>.Adopt(raw);
+
+                uint count;
+                HResult.ThrowIfFailed(_decoder.Value.GetFrameCount(&count), "IWICBitmapDecoder::GetFrameCount");
+                Count = count;
+
+                Guid container;
+                HResult.ThrowIfFailed(_decoder.Value.GetContainerFormat(&container), "IWICBitmapDecoder::GetContainerFormat");
+                _animated = count > 1 && (container == Wic.ContainerGif || container == Wic.ContainerWebp);
+                if (_animated && container == Wic.ContainerGif && !HResult.Failed(_decoder.Value.GetMetadataQueryReader(&raw)))
+                {
+                    using var screen = ComRef<IWICMetadataQueryReader>.Adopt(raw);
+                    _canvasWidth = Number(screen.Value, "/logscrdesc/Width") ?? 0;
+                    _canvasHeight = Number(screen.Value, "/logscrdesc/Height") ?? 0;
+                    var bytes = 4L * _canvasWidth * _canvasHeight;
+                    if (bytes is <= 0 or > int.MaxValue)
+                    {
+                        throw new MediaToolkitNetException($"{path} has a canvas of {_canvasWidth}x{_canvasHeight}, which cannot be read.");
+                    }
+
+                    _canvas = new byte[bytes];
+                }
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        public uint Count { get; }
+
+        public (byte[] Pixels, int Width, int Height, TimeSpan Duration) Read(uint index, int width, int height)
+        {
+            var wic = _factory.Value;
+            void* raw;
+            HResult.ThrowIfFailed(_decoder.Value.GetFrame(index, &raw), "IWICBitmapDecoder::GetFrame");
+            using var stored = ComRef<IWICBitmapFrameDecode>.Adopt(raw);
+
+            ComRef<IWICMetadataQueryReader> metadata = default;
+            if (_animated && !HResult.Failed(stored.Value.GetMetadataQueryReader(&raw)))
+            {
+                metadata = ComRef<IWICMetadataQueryReader>.Adopt(raw);
+            }
+
+            using (metadata)
+            {
+                if (_canvas is not null)
+                {
+                    return Compose(stored.Value, metadata.IsNull ? null : metadata.Value, width, height);
+                }
+
+                // The WebP codec composes the frames itself and only says how long each one stays.
+                var milliseconds = metadata.IsNull ? 0 : Number(metadata.Value, "/ANMF/FrameDuration") ?? 0;
+                var (pixels, wide, high) = Render(wic, stored.Value, width, height);
+                return (pixels, wide, high, TimeSpan.FromMilliseconds(milliseconds));
+            }
+        }
+
+        public void Dispose()
+        {
+            _decoder.Dispose();
+            _factory.Dispose();
+        }
+
+        private (byte[] Pixels, int Width, int Height, TimeSpan Duration) Compose(
+            IWICBitmapFrameDecode stored, IWICMetadataQueryReader? metadata, int width, int height)
+        {
+            var canvas = _canvas!;
+            var left = metadata is null ? 0 : Number(metadata, "/imgdesc/Left") ?? 0;
+            var top = metadata is null ? 0 : Number(metadata, "/imgdesc/Top") ?? 0;
+            var disposal = metadata is null ? 0 : Number(metadata, "/grctlext/Disposal") ?? 0;
+            var hundredths = metadata is null ? 0 : Number(metadata, "/grctlext/Delay") ?? 0;
+
+            using var converted = Wic.Convert(_factory.Value, stored, Wic.Bgra32);
+            var (partWidth, partHeight) = Wic.Size(converted.Value);
+            var part = new byte[checked((int)(4L * partWidth * partHeight))];
+            fixed (byte* data = part)
+            {
+                HResult.ThrowIfFailed(
+                    converted.Value.CopyPixels(null, partWidth * 4, (uint)part.Length, data), "IWICBitmapSource::CopyPixels");
+            }
+
+            // Disposal 3 takes this picture back afterwards, 2 clears the place it covered.
+            var before = disposal == 3 ? canvas.ToArray() : null;
+            var shownWidth = (int)Math.Clamp((long)_canvasWidth - left, 0, partWidth);
+            var shownHeight = (int)Math.Clamp((long)_canvasHeight - top, 0, partHeight);
+            for (var y = 0; y < shownHeight; y++)
+            {
+                var from = part.AsSpan(y * (int)partWidth * 4, shownWidth * 4);
+                var to = canvas.AsSpan((((top + y) * _canvasWidth) + left) * 4, shownWidth * 4);
+                for (var x = 0; x < from.Length; x += 4)
+                {
+                    if (from[x + 3] != 0)
+                    {
+                        from.Slice(x, 4).CopyTo(to[x..]);
+                    }
+                }
+            }
+
+            var shown = Shown(width, height);
+            if (before is not null)
+            {
+                before.CopyTo(canvas, 0);
+            }
+            else if (disposal == 2)
+            {
+                for (var y = 0; y < shownHeight && shownWidth > 0; y++)
+                {
+                    canvas.AsSpan((((top + y) * _canvasWidth) + left) * 4, shownWidth * 4).Clear();
+                }
+            }
+
+            return (shown.Pixels, shown.Width, shown.Height, TimeSpan.FromMilliseconds(hundredths * 10));
+        }
+
+        // A copy of the canvas: what the handler does with it must not reach the next frame.
+        private (byte[] Pixels, int Width, int Height) Shown(int width, int height)
+        {
+            if (width == 0 && height == 0)
+            {
+                return (_canvas!.ToArray(), _canvasWidth, _canvasHeight);
+            }
+
+            var format = Wic.Bgra32;
+            void* raw;
+            fixed (byte* data = _canvas)
+            {
+                HResult.ThrowIfFailed(
+                    _factory.Value.CreateBitmapFromMemory(
+                        (uint)_canvasWidth, (uint)_canvasHeight, &format, (uint)_canvasWidth * 4, (uint)_canvas!.Length, data, &raw),
+                    "IWICImagingFactory::CreateBitmapFromMemory");
+            }
+
+            using var bitmap = ComRef<IWICBitmap>.Adopt(raw);
+            return Scale(_factory.Value, bitmap.Value, width, height);
+        }
+
+        // A VARIANT holding a byte (17), 16 bits (18) or 32 bits (19); anything else is not a number and is cleared.
+        private static int? Number(IWICMetadataQueryReader reader, string query)
+        {
+            var value = stackalloc byte[24];
+            new Span<byte>(value, 24).Clear();
+            if (HResult.Failed(reader.GetMetadataByName(query, value)))
+            {
+                return null;
+            }
+
+            int? number = *(ushort*)value switch
+            {
+                17 => value[8],
+                18 => *(ushort*)(value + 8),
+                19 => (int)Math.Min(*(uint*)(value + 8), int.MaxValue),
+                _ => null,
+            };
+            _ = Ole32.PropVariantClear(value);
+            return number;
+        }
     }
 
     private static int Proportion(int side, uint other, uint same) => (int)Math.Clamp(Math.Round((double)side * other / same), 1, int.MaxValue);

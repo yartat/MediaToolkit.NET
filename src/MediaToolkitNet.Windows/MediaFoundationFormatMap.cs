@@ -134,7 +134,22 @@ public static class MediaFoundationFormatMap
             return (MediaCodec.Mp3, "mp3");
         }
 
-        if (subtype == WinGuids.FromWaveFormatTag(0x2000))
+        if (subtype == WinGuids.FromWaveFormatTag(0xF1AC))
+        {
+            return (MediaCodec.Flac, "flac");
+        }
+
+        if (subtype == WinGuids.FromWaveFormatTag(0x6C61))
+        {
+            return (MediaCodec.Alac, "alac");
+        }
+
+        if (subtype == WinGuids.FromWaveFormatTag(0x0161))
+        {
+            return (MediaCodec.Wma, "wmav2");
+        }
+
+        if (subtype == WinGuids.FromWaveFormatTag(0x2000) || subtype == WinGuids.AudioDolbyAc3)
         {
             return (MediaCodec.Ac3, "ac3");
         }
@@ -174,6 +189,10 @@ public static class MediaFoundationFormatMap
         MediaCodec.Hevc => WinGuids.VideoHevc,
         MediaCodec.Mjpeg => WinGuids.VideoMjpg,
         MediaCodec.Aac => WinGuids.AudioAac,
+        MediaCodec.Mp3 => WinGuids.AudioMp3,
+        MediaCodec.Wma => WinGuids.FromWaveFormatTag(0x0161),
+        MediaCodec.Flac => WinGuids.FromWaveFormatTag(0xF1AC),
+        MediaCodec.Alac => WinGuids.FromWaveFormatTag(0x6C61),
         MediaCodec.Pcm => WinGuids.AudioPcm,
         _ => Guid.Empty,
     };

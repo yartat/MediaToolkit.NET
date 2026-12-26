@@ -100,6 +100,8 @@ public static class FFmpegFormatMap
         Abstractions.Recording.MediaCodec.TrueHd => ["truehd"],
         Abstractions.Recording.MediaCodec.Mp2 => ["mp2", "libtwolame", "mp2fixed"],
         Abstractions.Recording.MediaCodec.Mp3 => ["libmp3lame", "libshine", "mp3_mf"],
+        Abstractions.Recording.MediaCodec.Alac => ["alac"],
+        Abstractions.Recording.MediaCodec.Wma => ["wmav2"],
         Abstractions.Recording.MediaCodec.Vorbis => ["libvorbis", "vorbis"],
         Abstractions.Recording.MediaCodec.RealAudio => ["real_144"],
         Abstractions.Recording.MediaCodec.Pcm or Abstractions.Recording.MediaCodec.PcmS16 => ["pcm_s16le"],

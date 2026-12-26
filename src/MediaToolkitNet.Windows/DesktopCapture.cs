@@ -50,15 +50,15 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     private readonly Lock _gate = new();
     private readonly Stopwatch _clock = new();
     private readonly int _outputIndex;
+    private bool _ownsDevice;
     private readonly TimeSpan _interval;
 
     private ComRef<ID3D11Device> _device;
     private ComRef<ID3D11DeviceContext> _context;
     private ComRef<IDXGIOutput1> _output1;
     private ComRef<IDXGIOutputDuplication> _duplication;
-    private ComRef<ID3D11Texture2D> _staging;
-    private uint _stagingWidth;
-    private uint _stagingHeight;
+    private ComPtr _picture;
+    private ComPtr _staging;
     private Thread? _worker;
     private CancellationTokenSource? _cancellation;
     private TimeSpan _lastDelivered = TimeSpan.MinValue;
@@ -69,6 +69,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     // A picture that has not been handed over yet, and whether the next one has to count as changed all over.
     private bool _pending;
+    private TimeSpan _shownAt;
     private bool _whole = true;
     private Size _size;
     private byte[] _metadata = [];
@@ -101,6 +102,22 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     /// <exception cref="ArgumentOutOfRangeException">There is no such monitor.</exception>
     /// <exception cref="MediaToolkitNetException">The duplication could not be made, for instance with no desktop.</exception>
     public DesktopCapture(int outputIndex = 0, int frameRate = 30, bool captureCursor = false)
+        : this(outputIndex, frameRate, captureCursor, null)
+    {
+    }
+
+    /// <summary>Duplicates one monitor on a device of your own, which the capture does not dispose.</summary>
+    /// <param name="device">A device of the adapter the monitor hangs on.</param>
+    /// <param name="outputIndex">Which monitor, as numbered by <see cref="GetOutputs"/>.</param>
+    /// <param name="frameRate">The most frames a second delivered.</param>
+    /// <param name="captureCursor">Whether the mouse pointer is drawn into the picture.</param>
+    /// <exception cref="ArgumentException">The device is on another adapter than the monitor.</exception>
+    public DesktopCapture(GpuDevice device, int outputIndex = 0, int frameRate = 30, bool captureCursor = false)
+        : this(outputIndex, frameRate, captureCursor, device ?? throw new ArgumentNullException(nameof(device)))
+    {
+    }
+
+    private DesktopCapture(int outputIndex, int frameRate, bool captureCursor, GpuDevice? device)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(outputIndex);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(frameRate);
@@ -110,7 +127,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
         try
         {
-            Open();
+            Open(device);
             var description = stackalloc uint[9];
             _duplication.Value.GetDesc(description);
 
@@ -123,6 +140,12 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             throw;
         }
     }
+
+    /// <summary>
+    /// The device the monitor is duplicated on: the one given, else one of the capture's own on the monitor's adapter,
+    /// disposed with it.
+    /// </summary>
+    public GpuDevice Device { get; private set; } = null!;
 
     /// <inheritdoc />
     public string Backend => BackendName;
@@ -144,6 +167,13 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     /// <inheritdoc />
     public IReadOnlyList<VideoFormat> SupportedFormats => [Format];
+
+    /// <summary>
+    /// When the picture of the frame being handled was shown, on the <see cref="System.Diagnostics.Stopwatch"/> clock
+    /// (<c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>), which is what
+    /// <see cref="MediaFoundationRecorder"/>'s timed writes take; null before the first frame.
+    /// </summary>
+    public TimeSpan? FrameClockTime { get; private set; }
 
     /// <inheritdoc />
     public event VideoFrameHandler? FrameCaptured;
@@ -260,6 +290,24 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
     }
 
+    /// <summary>
+    /// Like <see cref="FrameCaptured"/>, with the picture in a texture on <see cref="Device"/>: nothing is read back to
+    /// memory unless <see cref="FrameCaptured"/> is also subscribed, which is then raised second.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The capture draws the pointer, which it does in memory only.</exception>
+    public event GpuFrameHandler? TextureCaptured
+    {
+        add
+        {
+            RefusePointer();
+            TextureSubscribers += value;
+        }
+
+        remove => TextureSubscribers -= value;
+    }
+
+    private event GpuFrameHandler? TextureSubscribers;
+
     /// <inheritdoc />
     public void Start()
     {
@@ -314,6 +362,32 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     public bool TryGrab(TimeSpan timeout, VideoFrameHandler handler)
     {
         ArgumentNullException.ThrowIfNull(handler);
+        return Grab(timeout, handler, null);
+    }
+
+    /// <summary>Like <see cref="TryGrab"/>, with the picture in a texture on <see cref="Device"/>.</summary>
+    /// <param name="timeout">How long to wait for a change.</param>
+    /// <param name="handler">Gets the frame, which is valid only during the call.</param>
+    /// <returns>False when nothing changed within <paramref name="timeout"/>.</returns>
+    /// <exception cref="NotSupportedException">The capture draws the pointer, which it does in memory only.</exception>
+    public bool TryGrabTexture(TimeSpan timeout, GpuFrameHandler handler)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        RefusePointer();
+        return Grab(timeout, null, handler);
+    }
+
+    private void RefusePointer()
+    {
+        if (_drawPointer)
+        {
+            throw new NotSupportedException(
+                "The pointer is drawn into frames in memory only: capture without captureCursor to take textures.");
+        }
+    }
+
+    private bool Grab(TimeSpan timeout, VideoFrameHandler? memory, GpuFrameHandler? gpu)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (IsRunning)
         {
@@ -329,7 +403,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             do
             {
                 var left = (int)Math.Clamp((timeout - deadline.Elapsed).TotalMilliseconds, 0, int.MaxValue);
-                if (Acquire(left, handler, throttle: false))
+                if (Acquire(left, memory, gpu, throttle: false))
                 {
                     return true;
                 }
@@ -353,10 +427,15 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         lock (_gate)
         {
             _staging.Dispose();
+            _picture.Dispose();
             _duplication.Dispose();
             _output1.Dispose();
             _context.Dispose();
             _device.Dispose();
+            if (_ownsDevice)
+            {
+                Device?.Dispose();
+            }
         }
     }
 
@@ -405,7 +484,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
 
     // Finds the adapter that owns the monitor, makes a Direct3D 11 device on it (a duplication has to be made with a
     // device of the output's own adapter) and duplicates the output.
-    private void Open()
+    private void Open(GpuDevice? given)
     {
         var factory = CreateFactory();
         try
@@ -439,7 +518,16 @@ public sealed unsafe class DesktopCapture : IVideoCapture
                     }
 
                     using var outputPtr = ComRef<IDXGIOutput>.Adopt(output);
-                    CreateDevice(adapterPtr.Pointer);
+                    var found = GpuDevice.Describe(adapterPtr.Value);
+                    if (given is not null && given.Adapter.Luid != found.Luid)
+                    {
+                        throw new ArgumentException(
+                            $"Monitor {_outputIndex} hangs on {found.Name}, the device is on {given.Adapter.Name}.", "device");
+                    }
+
+                    _ownsDevice = given is null;
+                    Device = given ?? new GpuDevice(found);
+                    CreateDevice();
                     _output1 = outputPtr.As<IDXGIOutput1>();
                     Duplicate(mayWait: false);
                     return;
@@ -452,16 +540,13 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
     }
 
-    private void CreateDevice(void* adapter)
+    // References of the capture's own to the device and its context.
+    private void CreateDevice()
     {
-        void* device;
-        void* context;
-        int level;
-        HResult.ThrowIfFailed(
-            Dxgi.D3D11CreateDevice(adapter, Dxgi.DriverTypeUnknown, 0, Dxgi.CreateDeviceBgraSupport, null, 0, Dxgi.SdkVersion, &device, &level, &context),
-            "D3D11CreateDevice");
-        _device = ComRef<ID3D11Device>.Adopt(device);
-        _context = ComRef<ID3D11DeviceContext>.Adopt(context);
+        Com.AddRef(Device.Device);
+        _device = ComRef<ID3D11Device>.Adopt(Device.Device);
+        Com.AddRef(Device.Context);
+        _context = ComRef<ID3D11DeviceContext>.Adopt(Device.Context);
     }
 
     // DXGI_OUTDUPL_DESC.Rotation (offset 28) is a DXGI_MODE_ROTATION: 1 is upright, 0 is not said.
@@ -525,7 +610,14 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         {
             while (!token.IsCancellationRequested)
             {
-                _ = Acquire(100, FrameCaptured is { } handler ? handler.Invoke : static (in VideoFrame _) => { }, throttle: true);
+                VideoFrameHandler? memory = FrameCaptured;
+                var gpu = TextureSubscribers;
+                if (memory is null && gpu is null)
+                {
+                    memory = static (in VideoFrame _) => { };
+                }
+
+                _ = Acquire(100, memory, gpu, throttle: true);
             }
         }
         catch (Exception ex)
@@ -539,7 +631,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
     }
 
     // Hands over a picture that is due, waiting for a change for up to the time given. Returns true when it did.
-    private bool Acquire(int timeoutMs, VideoFrameHandler handler, bool throttle)
+    private bool Acquire(int timeoutMs, VideoFrameHandler? memory, GpuFrameHandler? gpu, bool throttle)
     {
         TimeSpan Due() => throttle && _lastDelivered != TimeSpan.MinValue ? _lastDelivered + _interval - _clock.Elapsed : TimeSpan.Zero;
 
@@ -554,7 +646,8 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
 
         var now = _clock.Elapsed;
-        Deliver(now, handler);
+        FrameClockTime = _shownAt;
+        Deliver(now, memory, gpu);
         _pending = false;
         _lastDelivered = now;
         return true;
@@ -584,7 +677,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             _duplication.Dispose();
             _duplication = default;
             _staging.Dispose();
-            _staging = default;
+            _picture.Dispose();
             _changes.Take();
             _pending = false;
             _whole = true;
@@ -604,6 +697,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
                 using var texture = resourcePtr.As<ID3D11Texture2D>();
                 Keep(texture.Value, texture.Pointer);
                 NoteChanges(*(uint*)(info + 40));
+                _shownAt = Stopwatch.GetElapsedTime(0, *(long*)info);
                 _pending = true;
             }
 
@@ -629,9 +723,19 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             throw new MediaToolkitNetException(BackendName, $"the desktop image has the DXGI format {description[4]}, not BGRA", 0);
         }
 
-        EnsureStaging(description);
-        _size = new Size((int)description[0], (int)description[1]);
-        _context.Value.CopyResource(_staging.Pointer, pointer);
+        var size = new Size((int)description[0], (int)description[1]);
+        lock (Device.Gate)
+        {
+            if (_picture.IsNull || _size != size)
+            {
+                _staging.Dispose();
+                _picture.Dispose();
+                _picture = new ComPtr(Device.CreateTexture(size.Width, size.Height, Dxgi.FormatB8G8R8A8, Dxgi.UsageDefault, Dxgi.BindRenderTarget, 0));
+                _size = size;
+            }
+
+            _context.Value.CopyResource(_picture.Pointer, pointer);
+        }
     }
 
     // DXGI_OUTDUPL_MOVE_RECT: POINT SourcePoint 0, RECT DestinationRect 8; 24 bytes. RECT: left, top, right, bottom.
@@ -716,7 +820,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         _pointerVisible = visible;
 
         // Without a picture there is nothing to draw it into; the first picture is changed all over anyway.
-        if (!_drawPointer || !changed || _staging.IsNull)
+        if (!_drawPointer || !changed || _picture.IsNull)
         {
             return;
         }
@@ -727,13 +831,59 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             : Rectangle.Empty;
         _changes.AddDirty(_pointerArea);
         _pending = true;
+
+        // The pointer moved over a picture that did not: Windows gives no time for that, so it is that of its arrival.
+        if (*(long*)info == 0)
+        {
+            _shownAt = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        }
+    }
+
+    private void Deliver(TimeSpan timestamp, VideoFrameHandler? memory, GpuFrameHandler? gpu)
+    {
+        (DirtyRectangles, MoveRectangles) = _changes.Take();
+        if (gpu is not null)
+        {
+            HandTexture(timestamp, gpu);
+        }
+
+        // The texture handler may have disposed the capture.
+        if (memory is not null && !_disposed)
+        {
+            HandMemory(timestamp, memory);
+        }
+    }
+
+    // The kept picture itself: it is the capture's own, and the next change is what writes it again.
+    private void HandTexture(TimeSpan timestamp, GpuFrameHandler handler)
+    {
+        var texture = _picture.Pointer;
+        Com.AddRef(texture);
+        try
+        {
+            handler(new GpuFrame(Device, (nint)texture, new VideoFormat(_size.Width, _size.Height, PixelFormat.Bgra32, Format.FrameRate), timestamp));
+        }
+        finally
+        {
+            Com.Release(texture);
+        }
     }
 
     // D3D11_MAPPED_SUBRESOURCE: void *pData 0, UINT RowPitch 8, UINT DepthPitch 12; 16 bytes.
-    private void Deliver(TimeSpan timestamp, VideoFrameHandler handler)
+    private void HandMemory(TimeSpan timestamp, VideoFrameHandler handler)
     {
         var mapped = stackalloc byte[16];
-        HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
+        lock (Device.Gate)
+        {
+            if (_staging.IsNull)
+            {
+                _staging = new ComPtr(Device.CreateTexture(_size.Width, _size.Height, Dxgi.FormatB8G8R8A8, Dxgi.UsageStaging, 0, Dxgi.CpuAccessRead));
+            }
+
+            _context.Value.CopyResource(_staging.Pointer, _picture.Pointer);
+            HResult.ThrowIfFailed(_context.Value.Map(_staging.Pointer, 0, Dxgi.MapRead, 0, mapped), "ID3D11DeviceContext::Map");
+        }
+
         try
         {
             var data = *(byte**)mapped;
@@ -766,7 +916,10 @@ public sealed unsafe class DesktopCapture : IVideoCapture
         }
         finally
         {
-            _context.Value.Unmap(_staging.Pointer, 0);
+            lock (Device.Gate)
+            {
+                _context.Value.Unmap(_staging.Pointer, 0);
+            }
         }
     }
 
@@ -780,39 +933,7 @@ public sealed unsafe class DesktopCapture : IVideoCapture
             return;
         }
 
-        (DirtyRectangles, MoveRectangles) = _changes.Take();
         var frame = new VideoFrame(format, timestamp, data, stride);
         handler(in frame);
-    }
-
-    private void EnsureStaging(uint* source)
-    {
-        if (!_staging.IsNull && _stagingWidth == source[0] && _stagingHeight == source[1])
-        {
-            return;
-        }
-
-        _staging.Dispose();
-        _staging = default;
-        var description = stackalloc uint[11];
-        for (var i = 0; i < 11; i++)
-        {
-            description[i] = source[i];
-        }
-
-        description[2] = 1; // MipLevels
-        description[3] = 1; // ArraySize
-        description[5] = 1; // SampleDesc.Count
-        description[6] = 0; // SampleDesc.Quality
-        description[7] = Dxgi.UsageStaging;
-        description[8] = 0; // BindFlags: a staging texture binds to nothing
-        description[9] = Dxgi.CpuAccessRead;
-        description[10] = 0; // MiscFlags
-
-        void* staging;
-        HResult.ThrowIfFailed(_device.Value.CreateTexture2D(description, null, &staging), "ID3D11Device::CreateTexture2D");
-        _staging = ComRef<ID3D11Texture2D>.Adopt(staging);
-        _stagingWidth = source[0];
-        _stagingHeight = source[1];
     }
 }

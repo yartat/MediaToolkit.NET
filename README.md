@@ -1,4 +1,4 @@
-﻿# MediaToolkit.NET
+# MediaToolkit.NET
 
 [![Build](https://github.com/yartat/MediaToolkit.NET/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yartat/MediaToolkit.NET/actions/workflows/ci.yml)
 [![NuGet](https://img.shields.io/nuget/v/MediaToolkitNet.All.svg?label=MediaToolkitNet.All)](https://www.nuget.org/packages/MediaToolkitNet.All)
@@ -707,23 +707,37 @@ frameRate)` or `SetAudioFormat(sampleRate, channels)` (one or two channels) say 
 `MediaToolkitNet.Windows` has Windows-only classes next to the shared capture and recording ones.
 
 **Player** (`MediaFoundationPlayer`) is an `IMediaPlayer` on the Media Foundation Media Engine. Windows plays the sound on the
-default device and the picture comes back as BGRA frames; there is no audio-frame event (the engine hands no sound out) and
-nothing is drawn into a window. What opens is what the codecs installed in Windows decode.
+default device, the picture comes back as BGRA frames and a copy of the sound as PCM; nothing is drawn into a window. What opens is what the codecs installed in Windows decode.
 
 ```csharp
 using var player = new MediaFoundationPlayer { Volume = 0.5 };
 player.VideoFrameDecoded += (in VideoFrame frame) => Show(frame);   // on the player's thread, valid for the call only
+player.AudioFrameDecoded += (in AudioFrame frame) => Analyse(frame); // on a Media Foundation thread, ahead of the sound
 player.StateChanged += (_, e) => Console.WriteLine(e.Current);
 player.Open("movie.mp4");
 player.Play();                                                       // from the end it starts over
 ```
 
+The sound frames are interleaved F32 or S16, taken before `Volume`, and come ahead of being heard (up to about 0.7 s in the
+tests, some already before `Play`): place them by `Timestamp`. A handler that takes long holds up the sound, and one that
+throws is reported through `Failed` and gets no more frames until the next `Open`.
+
+`PlaybackRate` (above zero; a rate Windows cannot play is refused), `Loop` (a looped player never reaches `Ended`) and
+`OutputDevice` (a render endpoint from `WasapiDeviceEnumerator`, `null` for the default) can be set before `Open` or while
+playing. `AudioTracks` lists the open media's sound tracks with their languages, and `AudioTrack` chooses the one heard.
+
 `MediaToolkitNetBackends.CreatePlayer` still prefers mpv; ask for this one directly or through `WindowsBackend`.
-`mf-play <file>` in the sample tries it.
+`mf-play <file> [seconds] [--rate R] [--loop] [--track N] [--output ID]` in the sample tries it.
 
 **Over HTTP.** `MediaFoundationProber`, `MediaFoundationTranscoder` and `MediaFoundationPlayer` take an `http://` address where they
 take a path, with nothing to switch on: Media Foundation reads it in byte ranges and seeks in it, so the server has to answer
 `Range` requests. An address that does not answer is reported with a Windows code, after several seconds. There is no RTSP.
+
+```csharp
+using var player = new MediaFoundationPlayer();
+player.Open("http://server/movie.mp4");                      // the server has to answer Range requests
+MediaInfo info = new MediaFoundationProber().Probe("http://server/movie.mp4");
+```
 
 **Low latency and exclusive mode.** `WasapiRenderer` and `WasapiCapture` take a `WasapiMode`: `Shared` (the default),
 `LowLatencyShared` (the short periods of `IAudioClient3`, in the device's mix format) or `Exclusive` (the device alone, with
@@ -763,11 +777,29 @@ using var call = new WasapiCapture(AudioCaptureSettings.Default, options: option
 using var music = new WasapiRenderer(AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Media, Raw: true));
 ```
 
+**Effects.** `WasapiCapture.GetEffects()` lists the echo cancellation, noise suppression and other effects on the stream (Windows
+11), with whether each is on and whether it may be switched; `SetEffect` switches one and `SetEchoReference` names the output
+the echo canceller takes out of the microphone, where it lets that be chosen. Which effects there are is the driver's and
+Windows' doing: ask for `AudioStreamCategory.Communications` to have them working. `mic-effects` in the sample prints them.
+
+```csharp
+using var capture = new WasapiCapture(AudioCaptureSettings.Default, options: new WasapiStreamOptions(AudioStreamCategory.Communications));
+foreach (var effect in capture.GetEffects()) Console.WriteLine($"{effect.Type}: on {effect.IsOn}, can switch {effect.CanSwitch}");
+```
+
 **Playback position.** `WasapiRenderer.Position` is how much of what `Write` took has been played, by the device's own
 clock, and `Latency` how much is still queued, which is how long it takes for what is written now to be heard; both work in
 all three modes and go back to zero on `Stop`. Silence, whether added by the renderer or played because no data came, is
 not counted, so a picture timed by `Position` stays with the sound across a gap. `Drain` returns when `Latency` has come to
 zero, so a `Stop` right after it cuts nothing off.
+
+```csharp
+using var renderer = new WasapiRenderer(AudioCaptureSettings.Default);
+renderer.Start();
+renderer.Write(block.GetPlane(0));     // interleaved, in the renderer's format
+TimeSpan heard = renderer.Position, queued = renderer.Latency;
+renderer.Drain();                                            // wait for the rest before Stop
+```
 
 **Transcoding on the graphics card.** `new MediaFoundationTranscoder(direct3D: true)` gives Media Foundation a Direct3D 11
 device, so that decoder, scaler and encoder pass pictures to each other without copying them to memory. On one machine a 4K
@@ -775,6 +807,118 @@ clip scaled to 720p took 4.4 s instead of 10.8 to 13.4 s, and about 5.5 s of pro
 default: the same machine (Intel and NVIDIA GPUs) crashed inside the Intel media driver several times while such jobs ran
 beside the Media Foundation player. A picture wider or taller than 4096 (8192 for HEVC) stays in memory, with a warning.
 `mf-bench <file> [width]` in the sample compares the two.
+
+```csharp
+var transcoder = new MediaFoundationTranscoder(direct3D: true);
+await transcoder.RunAsync(new TranscodeRequest("small.mp4")
+{
+    Inputs = ["4k.mp4"],
+    Streams = [OutputStream.Video(StreamSource.First(MediaStreamKind.Video), new VideoOutputSettings(MediaCodec.H264) { Width = 1280, Height = -1 })],
+});
+```
+
+**Your own audio filter in the player.** `MediaFoundationPlayer.AudioFilter` runs code of yours on every block of sound inside a
+transform that Media Foundation calls in the engine's audio path, before `AudioFrameDecoded` and before the device. The handler gets
+the format (interleaved F32 or S16), the time and the bytes to change in place.
+
+```csharp
+player.AudioFilter = (in AudioFormat format, TimeSpan time, Span<byte> block) =>
+{
+    foreach (ref var v in MemoryMarshal.Cast<byte, short>(block)) v = (short)(v / 2);   // assumes S16
+};
+player.Open("movie.mp4");   // set it before Open: a short file is through the transform before a later change could reach it
+```
+
+**Burning subtitles in.** `MediaFoundationTranscoder` draws a `.srt` or `.vtt` file into the picture: give it the file as a second
+input and `OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video))` beside a
+re-encoded video stream. The text is plain, white with a dark outline, centred in the bottom of the frame, in any language Segoe UI
+has; styles and positions are dropped. Subtitles inside the input are still not read, and a trim keeps each cue where it was.
+
+```csharp
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("subtitled.mp4")
+{
+    Inputs = ["movie.mp4", "movie.srt"],
+    Streams =
+    [
+        OutputStream.Video(StreamSource.First(MediaStreamKind.Video), new VideoOutputSettings(MediaCodec.H264)),
+        OutputStream.Audio(StreamSource.First(MediaStreamKind.Audio), new AudioOutputSettings()),
+        OutputStream.BurnIn(StreamSource.First(MediaStreamKind.Subtitle, input: 1), StreamSource.First(MediaStreamKind.Video)),
+    ],
+});
+```
+
+**Mixing sound.** `MediaFoundationAudioMixer` adds several inputs, each in its own format, into one stream of the format
+you ask for (F32 or S16). Inputs have a volume and a mute of their own, changed while it runs; an input in another rate or
+channel count goes through the Audio Resampler. Mixed blocks are raised on the thread that pushed, so they can go straight to a recorder.
+Blocks are added together by their timestamps, so every input has to be on one clock: a later start or a gap is silence, what
+overlaps is dropped, and a block within `Tolerance` (20 ms) of where the one before it ended is joined on. A mix waits for every
+input that has not ended; with live sources set `MaxWait`, or a loopback capture, which delivers nothing while nothing plays,
+stops it. `WasapiCapture` counts `Timestamp` in the samples delivered, so stamp live blocks with its `PacketClockTime`.
+
+```csharp
+using var mixer = new MediaFoundationAudioMixer(new AudioFormat(48000, 2, SampleFormat.S16))
+{
+    MaxWait = TimeSpan.FromMilliseconds(200),     // for live sources; leave it out when mixing files
+};
+var music = mixer.AddInput(new AudioFormat(44100, 2, SampleFormat.S16), volume: 0.4);
+var voice = mixer.AddInput(new AudioFormat(48000, 1, SampleFormat.F32));
+mixer.FrameMixed += (in AudioFrame block) => recorder.WriteAudio(stream, in block);
+mixer.Push(music, in musicBlock);
+mixer.Push(voice, in voiceBlock);
+mixer.EndOfStream();
+```
+
+**MIDI.** `MidiOutput` and `MidiInput` are the WinMM ports: `GetDevices()` lists them, `MidiOutput.Send` takes a
+`MidiMessage` (`NoteOn`, `NoteOff`, `ControlChange`, `ProgramChange`), `SendSysEx` a whole system exclusive message and `Reset`
+silences every note. Windows has a synthesiser of its own on every installation ("Microsoft GS Wavetable Synth"). `MidiInput`
+raises `MessageReceived` with the time the driver gave each message, on a thread of its own, so a handler may be slow or may
+dispose the port; system exclusive messages are not received.
+
+```csharp
+using var port = new MidiOutput();               // the port Windows chose
+port.Send(MidiMessage.ProgramChange(0, 0));      // piano
+port.Send(MidiMessage.NoteOn(0, 60, 90));        // middle C
+Thread.Sleep(500);
+port.Send(MidiMessage.NoteOff(0, 60));
+```
+
+**Video into a window.** Set `VideoWindowHandle` of `MediaFoundationPlayer` to a window of your own process before `Open`.
+The picture fills it, keeps its shape between black bars and follows its size; `VideoFrameDecoded` is still raised. A
+paused picture is stretched when the window is resized, until a new frame comes. The subtitle track chosen is drawn over
+the picture: white with a dark outline, centred at the bottom, its size following the window.
+
+```csharp
+player.VideoWindowHandle = (nuint)form.Handle;
+player.Open("movie.mp4");
+player.Play();
+```
+
+**Subtitles of the Media Foundation player.** `SubtitleTracks` lists the text tracks, `AddSubtitles` adds a SubRip, WebVTT or
+TTML file, `SubtitleTrack` chooses one (none is shown until then) and `SubtitlesChanged` gives the text that should be on the
+screen, an empty list when it should be cleared. With a `VideoWindowHandle` the text is also drawn into that window; the
+styles and positions of the file are not followed, and the frames of `VideoFrameDecoded` stay without text. Tracks inside an
+MKV file are listed; those inside an MP4 file are not. A TTML file adds a track for each language in it beside the one
+added, and the position returned is the one with the text.
+
+```csharp
+player.SubtitlesChanged += (_, shown) => Show(string.Join("\n", shown.Select(s => s.Text)));
+player.Open("movie.mp4");
+player.SubtitleTrack = player.AddSubtitles("movie.srt", language: "en");
+player.Play();
+```
+
+**Media keys and the volume flyout.** `MediaTransportControls` puts an application with a window on Windows' system media
+transport controls. It is not tied to a player: say what yours plays and do what the buttons ask.
+
+```csharp
+using var controls = new MediaTransportControls(windowHandle) { Title = "Song", Artist = "Band", Thumbnail = "cover.jpg" };
+controls.Status = PlaybackState.Playing;
+controls.ButtonPressed += (_, button) => { if (button == MediaButton.Pause) player.Pause(); };
+```
+
+Play, pause and stop are offered, next and previous with `CanGoNext` and `CanGoPrevious`. `ButtonPressed` comes on a thread
+of Windows'. The flyout shows no position and cannot seek, and a program without a window cannot use this.
+`mf-play --window` in the sample answers the keys.
 
 **Picture files** are read and written by the Windows Imaging Component:
 
@@ -785,7 +929,22 @@ ImageFiles.Read("photo.jpg", (in VideoFrame picture) => ImageFiles.Write("small.
 `Read` hands over BGRA with straight alpha, 8 bits a channel, turned as the file's EXIF orientation says, and scaled when a
 width, a height or both are given. It reads whatever Windows has a codec for, the first picture of a file with several, and
 applies no colour profile. `Write` takes BGRA, RGBA, BGR or RGB and chooses JPEG, PNG, TIFF or BMP by the extension; JPEG and
-BMP hold no alpha, and no metadata is written. `image` in the sample converts a file.
+BMP hold no alpha, and no metadata is written (`ShellProperties`, below, reads and writes tags).
+
+`ReadFrames` hands over every picture: the frames of an animated GIF or WebP as a viewer shows them, each with its
+`Timestamp`, or the pages of a multi-page TIFF. `GifWriter` makes an animated GIF:
+
+```csharp
+using var gif = new GifWriter("loading.gif", loops: 0);   // 0 plays for ever
+gif.Add(in frame, TimeSpan.FromMilliseconds(100));
+gif.Finish();                                             // without it no file appears
+
+ImageFiles.ReadFrames("animation.webp", (in VideoFrame picture) => Show(picture));   // picture.Timestamp says when
+```
+
+A GIF frame has at most 256 colours, chosen for that frame and dithered; a pixel less than half opaque is transparent; time
+is counted in hundredths of a second. Every frame is stored whole, so files are larger than a GIF optimiser would make.
+`image` in the sample converts a file, to a `.gif` with all its frames.
 
 **Thumbnails and tags** come from the Windows shell, so whatever Explorer can show or edit works:
 
@@ -827,6 +986,105 @@ sample prints them. Audio encoders are not chosen.
 was recorded can be played even if the process dies before `Stop`: in a test of ten seconds, all but two frames. A file
 that was cut off has no length of its own (Windows reports zero and cannot seek in it, though it plays and transcodes it);
 transcoding or remuxing it gives an ordinary file. `.mp4`, `.m4v` and `.m4a` only; `--fragmented` in the sample.
+`new MediaFoundationTranscoder { Fragmented = true }` writes a transcode or a stream copy in fragments too, for a player
+or server that wants them; it saves nothing from a job cut short, whose output never appears.
+
+```csharp
+using var recorder = new MediaFoundationRecorder("meeting.mp4", fragmented: true);
+await new MediaFoundationTranscoder { Fragmented = true }.RunAsync(TranscodeRequest.Remux("in.mp4", "fragmented.mp4"));
+```
+
+**Converting frames and sound.** `MediaFoundationVideoConverter` changes the pixel format and size of a `VideoFrame` (the
+picture is stretched; the frame rate stays), and `MediaFoundationAudioConverter` the sample format, rate and channel count
+of an `AudioFrame`. Both use Windows' own transforms, in memory, and hand the result to a handler before they return:
+
+```csharp
+using var video = new MediaFoundationVideoConverter(
+    camera.Format, new VideoFormat(320, 240, PixelFormat.Bgra32, camera.Format.FrameRate));
+camera.FrameCaptured += (in VideoFrame frame) => video.Convert(frame, (in VideoFrame small) => Show(small));
+
+using var audio = new MediaFoundationAudioConverter(microphone.Format, new AudioFormat(16000, 1, SampleFormat.S16));
+microphone.FrameCaptured += (in AudioFrame frame) => audio.Convert(frame, Send);
+// audio.Flush(Send) hands out what the resampler still holds.
+```
+
+Video formats are NV12, YUY2, I420, BGR24 and BGRA, and UYVY as input only; audio is interleaved U8, S16, S32 and F32.
+Camera frames in MJPEG are not taken. `convert` in the sample.
+
+**Converting on the graphics card.** `D3D11VideoConverter` does the same with the video processor of Direct3D 11 and leaves
+the result in a texture (`GpuFrame`), which `CopyTo` reads back and another converter on the same `GpuDevice` takes as it is:
+
+```csharp
+var nvidia = GpuDevice.GetAdapters().First(a => a.VendorId == 0x10DE);
+using var device = new GpuDevice(nvidia);
+using var scale = new D3D11VideoConverter(
+    device, capture.Format, new VideoFormat(1280, 720, PixelFormat.Nv12, capture.Format.FrameRate));
+capture.FrameCaptured += (in VideoFrame frame) =>
+    scale.Convert(frame, (in GpuFrame made) => made.CopyTo((in VideoFrame small) => Show(small)));
+```
+
+Input is BGRA, NV12 or YUY2, output BGRA or NV12; a picture taller than 576 lines is BT.709, others BT.601. Choose the
+adapter by what it is: on a laptop with two the order is not fixed. `gpu-convert` in the sample.
+
+The same pass can cut out a part of the picture, turn it and mirror it, and these may change between frames:
+
+```csharp
+scale.Crop = new Rectangle(100, 50, 800, 600);   // input pixels, before the turn
+scale.Rotation = VideoRotation.Rotate90;         // clockwise
+scale.MirrorHorizontal = true;                   // of what is seen
+```
+
+The output keeps the size the converter was made with, so for a quarter turn give it width and height exchanged. A turn or
+mirror the driver lacks is refused. Intel and NVIDIA cards were tried.
+
+`GraphicsCapture` and `DesktopCapture` hand out such frames too (`TextureCaptured`, `TryGrabTexture`), on their `Device`,
+so a picture reaches the converter without being read back:
+
+```csharp
+using var screen = GraphicsCapture.ForMonitor(device);   // any adapter; DesktopCapture only the monitor's own
+screen.TextureCaptured += (in GpuFrame frame) => scale.Convert(in frame, Handle);
+screen.Start();
+```
+
+A window that changes size changes the frame's format, so make a new converter then. `DesktopCapture` draws the pointer in
+memory only and refuses textures with `captureCursor`.
+
+A recorder made on the device takes the textures, so the picture is captured, scaled and encoded on the card:
+
+```csharp
+using var recorder = new MediaFoundationRecorder(device, "screen.mp4");
+var video = recorder.AddVideoStream(new VideoEncodingSettings(
+    new VideoFormat(1280, 720, PixelFormat.Nv12, screen.Format.FrameRate), MediaCodec.H264));
+recorder.Start();
+screen.TextureCaptured += (in GpuFrame frame) =>
+    scale.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(video, in made));
+```
+
+It uses the hardware encoder of the device's adapter or refuses the stream: Intel Quick Sync worked here, NVIDIA's Media
+Foundation encoder does not activate on this machine. Frames are NV12 or BGRA.
+
+**A recording with sound.** A write without a time puts its frame or block right after the one before. A screen sends a
+frame only when something changes and loopback sends nothing while nothing plays, so for a recording say when each was:
+
+```csharp
+using var sound = new WasapiCapture(AudioCaptureSettings.Default, loopback: true);
+// … add an audio stream and, to convert the mix format, a MediaFoundationAudioConverter, before recorder.Start()
+screen.TextureCaptured += (in GpuFrame frame) =>
+{
+    var at = screen.FrameClockTime!.Value;
+    scale.Convert(in frame, (in GpuFrame made) => recorder.WriteVideo(video, in made, at));
+};
+sound.FrameCaptured += (in AudioFrame block) =>
+{
+    var at = sound.PacketClockTime;
+    converter.Convert(in block, (in AudioFrame made) => recorder.WriteAudio(audio, in made, at));
+};
+```
+
+Times are on the `Stopwatch` clock, and the file starts at `Start`. A picture is shown until the next one or `Stop`, a gap
+in the sound over 20 ms becomes silence, and a stream takes writes with a time or without one, not both. The sound card's
+clock is not corrected against the computer's, so a very long recording can drift. `gpu-record` in the sample records the
+screen with the system sound this way; with `mic` it mixes the microphone in through `MediaFoundationAudioMixer`, `mic 3` three times as loud.
 
 **Desktop Duplication** (`DesktopCapture`) captures a monitor from the GPU through DXGI, as BGRA frames, without GDI:
 
@@ -871,6 +1129,21 @@ capture.TryGrab(TimeSpan.FromSeconds(1), (in VideoFrame frame) => Screenshot(fra
 
 A still window sends one frame at the start and then one when it draws; a minimised window sends none. `window list` and
 `window <title part|0xHWND|monitor:N> 3 shot.bmp` in the sample try it.
+
+**When the sound was recorded.** `AudioFrame.Timestamp` of a `WasapiCapture` counts the samples delivered, so it falls behind
+real time by every gap; loopback delivers nothing while nothing plays. Inside the handler `PacketClockTime` is when the first
+sample was recorded, on the clock of `Stopwatch`, the same one as `FrameClockTime` of the screen captures:
+
+```csharp
+capture.FrameCaptured += (in AudioFrame frame) =>
+{
+    TimeSpan? recorded = capture.PacketClockTime;   // compare with Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())
+    long? position = capture.PacketDevicePosition;  // in frames; a jump past the packet before is sound that was left out
+};
+```
+
+`PacketDiscontinuity` is the device's own flag for such a loss, which it does not raise every time. The sound of one process
+has a clock time and no position.
 
 **Sound of one process** (`WasapiCapture.ForProcess`, Windows 10 version 2004 or newer) listens to what a process and its
 children play, or to everything but them, whichever device they play through:
@@ -937,13 +1210,47 @@ var issues = new MediaFoundationTranscoder().Validate(request);       // errors 
 var result = await new MediaFoundationTranscoder(hardwareEncoders: true).RunAsync(request, progress, cancellation);
 ```
 
-It does less than the FFmpeg backend and refuses the rest with a reason: one video stream (H.264 or HEVC) and one AAC audio
-stream, from one input into `.mp4`, `.m4v` or `.m4a`; no stream copy, filters, quality-based rate control, encoder options, tags or
+It does less than the FFmpeg backend and refuses the rest with a reason: one video stream (H.264 or HEVC) and one audio
+stream encoded, from one input. `.mp4`, `.m4v` and `.m4a` take AAC, ALAC or MP3 sound; `.mp3`, `.wma` and `.flac` take one
+sound stream of that kind, which is also what is written when no codec is named. No filters, quality-based rate control, encoder options, tags or
 chapters (the chapters and tags of the input are not carried over, which the validation warns about). The AAC encoder takes 44.1
 or 48 kHz, one or two channels and 96, 128, 160 or 192 kb/s; another bit rate is rounded to the nearest and reported.
 Which video encoders there are depends on the machine, and many have none for HEVC: such a request is refused too.
+
+MP3, WMA, FLAC and ALAC are written in one of the types Windows' encoder offers: a channel count or rate it lacks is refused
+with those it has, and a bit rate is rounded to the nearest and reported. FLAC takes 8, 16 or 24 bits and ALAC 16, 24 or 32,
+from `SampleFormat` or the input. `MediaFoundationRecorder` writes the same four and, having no way to warn or convert,
+refuses any rate, channel count or bit rate the encoder does not have. AV1 and VP9 are not written: on the machine this was
+tried on, Windows' MP4 writer took neither encoder's output.
+
+```csharp
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("song.mp3") { Inputs = ["song.wav"] });
+```
+
+**Stream copy.** `OutputStream.Copy` and `TranscodeRequest.Remux` move H.264 or HEVC video and AAC, MP3 or AC-3 sound into MP4
+without decoding them, any number of sound tracks, and one stream can be copied while the other is re-encoded. A copy that is
+trimmed starts at the key frame at or before `Start`. Other codecs are refused; H.264 from MPEG-TS and AAC from AVI are not
+recognised by Windows and are refused too. Windows does not report subtitle streams, so a remux warns that they are not
+carried over, and it takes no account of an MP4's edit list: in such a file with B-frames the picture comes out later than
+the sound by the reordering delay (80 ms in the test files), re-encoded or copied.
+
 The prober reads streams, codecs, sizes and duration; Media Foundation gives it no tags or chapters. The registry tries it
 after FFmpeg, GStreamer and mpv. `transcode in.mp4 out.mp4 --backend windows --vcodec Hevc --size 1280x720` tries it.
+
+```csharp
+await new MediaFoundationTranscoder().RunAsync(TranscodeRequest.Remux("in.mkv", "out.mp4"));
+
+await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest("cut.mp4")    // the picture copied, the sound encoded again
+{
+    Inputs = ["in.mp4"],
+    Start = TimeSpan.FromSeconds(10),
+    Streams =
+    [
+        OutputStream.Copy(StreamSource.First(MediaStreamKind.Video)),
+        OutputStream.Audio(StreamSource.First(MediaStreamKind.Audio), new AudioOutputSettings()),
+    ],
+});
+```
 
 A desktop frame arrives when the desktop changes, so a still desktop sends one at the start and then nothing; the mouse pointer
 is not in the picture; the duplication is made again by itself after a mode change or the secure desktop. A monitor

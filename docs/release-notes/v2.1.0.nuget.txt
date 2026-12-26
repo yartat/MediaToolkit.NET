@@ -1,0 +1,79 @@
+MediaToolkit.NET 2.1.0 - graphics card frames, player, mixer, MIDI, converters and stream copy in the Windows backend.
+
+ADDED TO MediaToolkitNet.Windows: MediaFoundationVideoConverter changes the pixel format and size of a VideoFrame (NV12,
+YUY2, I420, BGR24, BGRA; UYVY as input; the picture is stretched, the frame rate kept), and MediaFoundationAudioConverter
+the sample format, rate and channel count of an AudioFrame (interleaved U8, S16, S32, F32).
+
+ADDED: GpuDevice, GpuFrame and D3D11VideoConverter change the size and format of frames on a chosen graphics card and keep
+the result in a texture (BGRA, NV12, YUY2 in; BGRA, NV12 out). The converter also crops, turns by quarters and mirrors
+(Crop, Rotation, MirrorHorizontal, MirrorVertical), tried on Intel and NVIDIA.
+
+ADDED: GraphicsCapture and DesktopCapture hand out texture frames (TextureCaptured, TryGrabTexture), on a given device or
+their own. DesktopCapture takes only the monitor's adapter and draws no pointer into textures.
+Tested on an NVIDIA RTX 4070 only.
+
+ADDED: MediaFoundationRecorder can be made on a GpuDevice and then takes texture frames (NV12 or BGRA, H.264 or HEVC), with
+the hardware encoder of that adapter or not at all. Tested with Intel Quick Sync; NVIDIA's Media Foundation encoder does not
+activate on the test machine.
+
+ADDED: a screen and its sound record in step: MediaFoundationRecorder.WriteVideo and WriteAudio take the time on the
+Stopwatch clock (FrameClockTime of GraphicsCapture and DesktopCapture, WasapiCapture.PacketClockTime). Missing frames and
+sound are filled. Clock drift is not corrected; long recordings were not tried.
+
+ADDED: MediaFoundationTranscoder copies H.264, HEVC, AAC, MP3 and AC-3 into MP4 without decoding (OutputStream.Copy,
+TranscodeRequest.Remux), with trim from a key frame. Windows does not report subtitle streams, so they are not carried over,
+and ignores an MP4's edit list, which delays the picture against the sound by the B-frame reordering (80 ms in tests).
+H.264 from MPEG-TS and AAC from AVI are refused.
+
+ADDED: ImageFiles.ReadFrames reads every frame of an animated GIF or WebP, and every page of a TIFF; GifWriter writes
+animated GIF (at most 256 colours a frame).
+
+ADDED: MediaTransportControls answers the media keys and fills the volume flyout for a window of the application.
+
+ADDED: MediaFoundationTranscoder.Fragmented writes MP4 output in fragments, encoded or copied.
+
+ADDED: MediaFoundationPlayer has PlaybackRate, Loop, OutputDevice, AudioTracks and AudioTrack. Forward rates and audio
+tracks only; tried with one output device.
+
+ADDED: MediaFoundationPlayer raises AudioFrameDecoded with the sound as PCM (F32 or S16), before Volume and ahead of it
+being heard.
+
+ADDED: MediaFoundationPlayer.AudioFilter (change the sound in place inside the engine's audio path, in a transform Media Foundation calls).
+Audio only; set before Open. Measured in the handed-out frames and in the sound that reaches Windows.
+
+ADDED: Media Foundation transcoder burns in a .srt or .vtt file given as a second input (plain text, white with an outline).
+Subtitles inside the input are still not read. Direct3D transcoding is not used for such a job.
+
+ADDED: MediaFoundationAudioMixer (several audio inputs into one stream, volume and mute per input). Measured on pure tones.
+Inputs are added by timestamp (Tolerance, 20 ms); a mix waits for every input that has not ended unless MaxWait is set.
+
+ADDED: MidiOutput and MidiInput (WinMM ports) and MidiMessage. Output is heard in a test on Windows' own synthesiser.
+Input has not received a message here (no input port on the test machine). No system exclusive input.
+
+ADDED: MediaFoundationPlayer.VideoWindowHandle draws the picture into a window of the same process, keeping its shape.
+VideoFrameDecoded is still raised. The subtitle track chosen is drawn into the window.
+
+ADDED: MediaFoundationPlayer has SubtitleTracks, AddSubtitles (SubRip, WebVTT, TTML), SubtitleTrack and SubtitlesChanged,
+which gives the text that is due. Tracks inside MKV are listed, those inside MP4 are not. Styles and positions are not followed.
+
+ADDED: MediaFoundationTranscoder and MediaFoundationRecorder write MP3, WMA, FLAC and ALAC. MediaCodec has Alac and Wma,
+which the FFmpeg and mpv backends know too; GStreamer does not. AV1 and VP9 are not written through Media Foundation.
+
+ADDED: WasapiCapture.PacketClockTime, PacketDevicePosition and PacketDiscontinuity say when and where each captured packet
+was recorded. Process loopback gives no position.
+
+ADDED: WasapiCapture.GetEffects, SetEffect and SetEchoReference show and control the echo, noise and other effects of a
+capture stream (Windows 11). Switching an effect has not been seen to work: the one microphone tried allows none.
+
+FIXED: an Intel graphics driver (32.0.101.6790) unloads IntelControlLib.dll with the last Direct3D 11 device and can then
+end the process with 0xc0000409. A device the library makes now keeps that DLL loaded. The crash came at random and was
+not reproduced on demand.
+
+Apart from MediaCodec.Alac and Wma (in Abstractions and the FFmpeg backend), the other packages have no changes and are
+released under the same version.
+
+TESTED on Windows 11, the converters: each format pair above, padded and bottom-up input, rate and channel conversion, and
+a camera and a microphone through the sample's convert command. What was tried of the rest is said beside each entry.
+
+NOT INCLUDED in the converters: deinterlacing, frame rate conversion, HDR, MJPEG input, planar or F64 audio, and use inside
+the player. Texture frames do not go into the FFmpeg encoders or the transcoder. Speed was not compared.

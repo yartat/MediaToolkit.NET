@@ -36,6 +36,30 @@ public static unsafe partial class Dxgi
     /// <summary><c>DXGI_FORMAT_B8G8R8A8_UNORM</c>.</summary>
     public const uint FormatB8G8R8A8 = 87;
 
+    /// <summary><c>DXGI_FORMAT_NV12</c>.</summary>
+    public const uint FormatNv12 = 103;
+
+    /// <summary><c>DXGI_FORMAT_YUY2</c>.</summary>
+    public const uint FormatYuy2 = 107;
+
+    /// <summary><c>D3D11_USAGE_DEFAULT</c>.</summary>
+    public const uint UsageDefault = 0;
+
+    /// <summary><c>D3D11_BIND_RENDER_TARGET</c>.</summary>
+    public const uint BindRenderTarget = 0x20;
+
+    /// <summary><c>D3D11_CPU_ACCESS_WRITE</c>.</summary>
+    public const uint CpuAccessWrite = 0x10000;
+
+    /// <summary><c>D3D11_MAP_WRITE</c>.</summary>
+    public const uint MapWrite = 2;
+
+    /// <summary><c>D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT</c>.</summary>
+    public const uint VideoFormatInput = 1;
+
+    /// <summary><c>D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT</c>.</summary>
+    public const uint VideoFormatOutput = 2;
+
     /// <summary><c>D3D11_USAGE_STAGING</c>.</summary>
     public const uint UsageStaging = 3;
 
@@ -47,6 +71,9 @@ public static unsafe partial class Dxgi
 
     /// <summary><c>D3D11_CREATE_DEVICE_BGRA_SUPPORT</c>.</summary>
     public const uint CreateDeviceBgraSupport = 0x20;
+
+    /// <summary><c>D3D11_CREATE_DEVICE_VIDEO_SUPPORT</c>.</summary>
+    public const uint CreateDeviceVideoSupport = 0x800;
 
     /// <summary><c>D3D11_SDK_VERSION</c>.</summary>
     public const uint SdkVersion = 7;
@@ -61,8 +88,34 @@ public static unsafe partial class Dxgi
     [LibraryImport("dxgi.dll")]
     internal static partial int CreateDXGIFactory1(Guid* riid, void** factory);
 
-    [LibraryImport("d3d11.dll")]
-    internal static partial int D3D11CreateDevice(
+    internal static int D3D11CreateDevice(
+        void* adapter,
+        int driverType,
+        nint software,
+        uint flags,
+        int* featureLevels,
+        uint featureLevelCount,
+        uint sdkVersion,
+        void** device,
+        int* featureLevel,
+        void** immediateContext)
+    {
+        var hr = CreateDevice(
+            adapter, driverType, software, flags, featureLevels, featureLevelCount, sdkVersion, device, featureLevel, immediateContext);
+
+        // The Intel driver unloads IntelControlLib.dll with the last device and can then still run its code, which ends
+        // the process. Pinned (GET_MODULE_HANDLE_EX_FLAG_PIN), it stays. Fails harmlessly where it is not loaded.
+        if (hr >= 0)
+        {
+            nint module;
+            _ = GetModuleHandleEx(1, "IntelControlLib.dll", &module);
+        }
+
+        return hr;
+    }
+
+    [LibraryImport("d3d11.dll", EntryPoint = "D3D11CreateDevice")]
+    private static partial int CreateDevice(
         void* adapter,
         int driverType,
         nint software,
@@ -73,4 +126,7 @@ public static unsafe partial class Dxgi
         void** device,
         int* featureLevel,
         void** immediateContext);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleExW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int GetModuleHandleEx(uint flags, string moduleName, nint* module);
 }

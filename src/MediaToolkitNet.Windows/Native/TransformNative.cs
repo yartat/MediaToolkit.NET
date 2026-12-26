@@ -27,6 +27,7 @@ internal static unsafe partial class Transforms
     // MFT_ENUM_FLAG.
     public const uint SyncMft = 0x1;
     public const uint AsyncMft = 0x2;
+    public const uint HardwareMft = 0x4;
     public const uint SortAndFilter = 0x40;
 
     [LibraryImport("mfplat.dll", StringMarshalling = StringMarshalling.Utf16)]

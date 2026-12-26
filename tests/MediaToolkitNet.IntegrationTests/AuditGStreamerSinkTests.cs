@@ -23,7 +23,7 @@ public class AuditGStreamerSinkTests
     [GStreamerFact]
     public void ABufferShorterThanItsCapsIsRefusedNotRead()
     {
-        var sample = FindSample();
+        var sample = ChildProbe.Find("samples", "MediaToolkitNet.Sample.Cli");
         if (sample is null)
         {
             Assert.Fail("The sample CLI is not built; build the solution first.");
@@ -41,21 +41,5 @@ public class AuditGStreamerSinkTests
 
         output.Should().NotContain("AccessViolationException");
         process.ExitCode.Should().NotBe(134, "the process must not abort");
-    }
-
-    private static string? FindSample()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var bin = Path.Combine(dir.FullName, "samples", "MediaToolkitNet.Sample.Cli", "bin");
-            if (!Directory.Exists(bin))
-            {
-                continue;
-            }
-
-            return Directory.EnumerateFiles(bin, "MediaToolkitNet.Sample.Cli.dll", SearchOption.AllDirectories).FirstOrDefault();
-        }
-
-        return null;
     }
 }
