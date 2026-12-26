@@ -94,7 +94,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Rate, track and output device choice, loop | Media Engine controls | yes | `PlaybackRate`, `AudioTrack`, `OutputDevice`, `Loop`; audio tracks only, forward rates only; a second output device was never tried |
 | Subtitles (`IMFTimedText`) | Text tracks | partial | `SubtitleTracks`, `AddSubtitles` (SubRip, WebVTT, TTML), `SubtitleTrack`, `SubtitlesChanged` with the text; tracks inside MKV, not MP4; drawn into the video window (Direct2D); no styles or positions |
 | Media Session, MFPlay, WinRT `MediaPlayer` | Other Windows players | no | the Media Engine was chosen |
-| System media transport controls (SMTC) | Media keys and the volume flyout | no | |
+| System media transport controls (SMTC) | Media keys and the volume flyout | partial | `MediaTransportControls`, for a window; no position or seeking |
 | Casting (Miracast, `Windows.Media.Casting`, DLNA) | Playback on other devices | no | |
 
 ## Network

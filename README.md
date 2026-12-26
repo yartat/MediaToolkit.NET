@@ -871,6 +871,19 @@ player.SubtitleTrack = player.AddSubtitles("movie.srt", language: "en");
 player.Play();
 ```
 
+**Media keys and the volume flyout.** `MediaTransportControls` puts an application with a window on Windows' system media
+transport controls. It is not tied to a player: say what yours plays and do what the buttons ask.
+
+```csharp
+using var controls = new MediaTransportControls(windowHandle) { Title = "Song", Artist = "Band", Thumbnail = "cover.jpg" };
+controls.Status = PlaybackState.Playing;
+controls.ButtonPressed += (_, button) => { if (button == MediaButton.Pause) player.Pause(); };
+```
+
+Play, pause and stop are offered, next and previous with `CanGoNext` and `CanGoPrevious`. `ButtonPressed` comes on a thread
+of Windows'. The flyout shows no position and cannot seek, and a program without a window cannot use this.
+`mf-play --window` in the sample answers the keys.
+
 **Picture files** are read and written by the Windows Imaging Component:
 
 ```csharp

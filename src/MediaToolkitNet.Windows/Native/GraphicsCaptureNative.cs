@@ -82,10 +82,10 @@ public static unsafe partial class Wgc
     }
 
     [LibraryImport("combase.dll")]
-    private static partial int WindowsCreateString(char* source, uint length, nint* hstring);
+    internal static partial int WindowsCreateString(char* source, uint length, nint* hstring);
 
     [LibraryImport("combase.dll")]
-    private static partial int WindowsDeleteString(nint hstring);
+    internal static partial int WindowsDeleteString(nint hstring);
 
     [LibraryImport("combase.dll")]
     private static partial char* WindowsGetStringRawBuffer(nint hstring, uint* length);

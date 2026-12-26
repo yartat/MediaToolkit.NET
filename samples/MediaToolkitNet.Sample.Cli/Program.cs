@@ -57,7 +57,7 @@ static int Usage()
                                        (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] [--gain G] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] [--gain G] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only); with --window the media keys work
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -1394,11 +1394,51 @@ static int PlayWithMediaFoundation(string source, int seconds, string[] args)
 
     string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
 
+    var window = args.Contains("--window") ? OpenWindow() : 0;
+
+    // With a window the media keys and the volume flyout work too. Declared before the player, so that it is still there
+    // when the player says goodbye.
+    using var controls = window != 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240)
+        ? new MediaToolkitNet.Windows.MediaTransportControls(window)
+        : null;
     using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer
     {
         Loop = args.Contains("--loop"),
-        VideoWindowHandle = args.Contains("--window") ? OpenWindow() : 0,
+        VideoWindowHandle = window,
     };
+    if (controls is not null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
+    {
+        controls.Title = Path.GetFileName(source);
+        controls.ButtonPressed += (_, button) =>
+        {
+            Console.WriteLine($"button: {button}");
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            if (button == MediaToolkitNet.Windows.MediaButton.Play)
+            {
+                player.Play();
+            }
+            else if (button == MediaToolkitNet.Windows.MediaButton.Pause)
+            {
+                player.Pause();
+            }
+            else if (button == MediaToolkitNet.Windows.MediaButton.Stop)
+            {
+                player.Stop();
+            }
+        };
+        player.StateChanged += (_, e) =>
+        {
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
+            {
+                controls.Status = e.Current;
+            }
+        };
+    }
+
     if (Option("--gain") is { } gain)
     {
         // A filter of ours inside the engine's audio path: every sample is multiplied before it is heard.
