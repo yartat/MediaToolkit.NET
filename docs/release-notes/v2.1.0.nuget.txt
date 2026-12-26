@@ -25,6 +25,8 @@ TranscodeRequest.Remux), with trim from a key frame. Windows does not report sub
 and ignores an MP4's edit list, which delays the picture against the sound by the B-frame reordering (80 ms in tests).
 H.264 from MPEG-TS and AAC from AVI are refused.
 
+ADDED: MediaFoundationTranscoder.Fragmented writes MP4 output in fragments, encoded or copied.
+
 ADDED: MediaFoundationPlayer has PlaybackRate, Loop, OutputDevice, AudioTracks and AudioTrack. Forward rates and audio
 tracks only; tried with one output device.
 

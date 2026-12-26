@@ -53,6 +53,13 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     }
 
     /// <summary>
+    /// Whether to write an MP4 in fragments (<c>moof</c> boxes), each complete in itself, as some players and servers want
+    /// it. <c>.mp4</c>, <c>.m4v</c> and <c>.m4a</c> only; another output is refused. It does not save a job that is cut
+    /// short: the output still appears only when the job is done.
+    /// </summary>
+    public bool Fragmented { get; init; }
+
+    /// <summary>
     /// How many video frames of the job that finished last came out of the decoder and scaler as Direct3D textures; zero
     /// when they were in memory. Not meaningful while several jobs run on one transcoder.
     /// </summary>
@@ -140,6 +147,11 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
         if (container is null || (request.Container != MediaContainer.Auto && request.Container != container))
         {
             Error("Media Foundation writes MP4 (.mp4, .m4v, .m4a), MP3, WMA and FLAC here: give the output such a name");
+        }
+
+        if (Fragmented && container != MediaContainer.Mp4)
+        {
+            Error("only .mp4, .m4v and .m4a can be written in fragments");
         }
 
         if (request.Metadata is not null)
@@ -1052,11 +1064,17 @@ public sealed unsafe class MediaFoundationTranscoder : IMediaTranscoder
     private ComPtr OpenWriter(string output, void* manager)
     {
         void* attributes;
-        HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 2), "MFCreateAttributes");
+        HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 3), "MFCreateAttributes");
         try
         {
             Mf.SetUint32(attributes, WinGuids.EnableHardwareTransforms, _hardware ? 1u : 0u);
             Mf.SetUint32(attributes, WinGuids.DisableThrottling, 1);
+            if (Fragmented)
+            {
+                HResult.ThrowIfFailed(
+                    Mf.SetGuid(attributes, WinGuids.TranscodeContainerType, WinGuids.ContainerFragmentedMp4),
+                    "SetGUID(MF_TRANSCODE_CONTAINERTYPE)");
+            }
             if (manager is not null)
             {
                 HResult.ThrowIfFailed(Mf.SetUnknown(attributes, WinGuids.ReadWriteD3DManager, manager), "SetUnknown(D3D manager)");

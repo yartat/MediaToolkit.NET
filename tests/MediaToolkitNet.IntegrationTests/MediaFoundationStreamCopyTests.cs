@@ -269,6 +269,62 @@ public class MediaFoundationStreamCopyTests
             .Contain(i => i.Severity == TranscodeIssueSeverity.Error && i.Message.Contains("language"));
     }
 
+    [MediaFoundationFact]
+    public async Task AFragmentedEncodeIsMadeOfFragmentsAndKeepsTheLength()
+    {
+        using var media = new TestMedia();
+        var source = MakeSource(media);
+        var output = media.PathTo("out.mp4");
+        var plain = media.PathTo("plain.mp4");
+        var streams = new OutputStream[]
+        {
+            OutputStream.Video(Video, new VideoOutputSettings(MediaCodec.H264)),
+            OutputStream.Audio(Audio, new AudioOutputSettings(MediaCodec.Aac)),
+        };
+
+        await new MediaFoundationTranscoder { Fragmented = true }.RunAsync(new TranscodeRequest(output) { Inputs = [source], Streams = streams });
+        await new MediaFoundationTranscoder().RunAsync(new TranscodeRequest(plain) { Inputs = [source], Streams = streams });
+
+        using var scope = new AssertionScope();
+        HasFragments(output).Should().BeTrue();
+        HasFragments(plain).Should().BeFalse("fragments are made only when asked for");
+        Frames(media, output).Should().HaveCount(Frames(media, source).Count);
+        new FFmpegProber().Probe(output).Duration.Should().BeCloseTo(TimeSpan.FromSeconds(2), Tolerance);
+    }
+
+    [MediaFoundationFact]
+    public async Task AFragmentedCopyKeepsEveryFrameAndPacket()
+    {
+        using var media = new TestMedia();
+        var source = MakeSource(media);
+        var output = media.PathTo("out.mp4");
+
+        await new MediaFoundationTranscoder { Fragmented = true }.RunAsync(TranscodeRequest.Remux(source, output));
+
+        using var scope = new AssertionScope();
+        HasFragments(output).Should().BeTrue();
+        Frames(media, output).Should().Equal(Frames(media, source));
+        Packets(media, output).Should().Equal(Packets(media, source));
+        new FFmpegProber().Probe(output).Duration.Should().BeCloseTo(TimeSpan.FromSeconds(2), Tolerance);
+    }
+
+    [MediaFoundationFact]
+    public void OnlyAnMp4IsWrittenInFragments()
+    {
+        using var media = new TestMedia();
+        var source = MakeSource(media);
+        var request = new TranscodeRequest(media.PathTo("out.mp3"))
+        {
+            Inputs = [source],
+            Streams = [OutputStream.Audio(Audio, new AudioOutputSettings(MediaCodec.Mp3))],
+        };
+
+        new MediaFoundationTranscoder { Fragmented = true }.Validate(request)
+            .Should().Contain(i => i.Severity == TranscodeIssueSeverity.Error && i.Message.Contains("fragments"));
+    }
+
+    private static bool HasFragments(string path) => File.ReadAllBytes(path).AsSpan().IndexOf("moof"u8) > 0;
+
     // Two seconds of a moving pattern and a tone: H.264 with B-frames and a key frame every second, and AAC.
     private static string MakeSource(TestMedia media, string name = "source.mp4", int seconds = 2)
     {

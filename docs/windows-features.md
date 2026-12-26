@@ -59,7 +59,7 @@ Status: **yes** implemented, **partial** some of it, **no** not at all.
 | Stream copy (remux) | Change the container or cut without re-encoding | yes | H.264, HEVC, AAC, MP3, AC-3 into MP4; no subtitles; MP4 edit lists are not honoured |
 | Subtitles and chapters | Carry over or burn in | partial | burn in a .srt or .vtt file given as a second input (plain text); subtitles inside the input and chapters are not carried over, and say so |
 | Recording your own frames (Sink Writer) | Encode from application code | partial | `MediaFoundationRecorder`: H.264/HEVC, AAC, MP3, WMA, FLAC, ALAC, PCM in `.wav`; MJPEG is mapped but has no encoder here |
-| Fragmented MP4 | The file survives a killed process | partial | `MediaFoundationRecorder(fragmented: true)`; the transcoder does not write it |
+| Fragmented MP4 | The file survives a killed process | yes | `MediaFoundationRecorder(fragmented: true)` and `MediaFoundationTranscoder.Fragmented` |
 | Choice of hardware encoder | Intel, NVIDIA, AMD MFTs | yes | video only, by name and reported (`VideoEncoder`) |
 | Hardware decoding (DXVA, D3D11) | Decode on the GPU | partial | transcoder only, `direct3D: true`, off by default because of unexplained crashes |
 | Direct3D 12 Video | Low-level decode, encode, process, motion estimation | no | |

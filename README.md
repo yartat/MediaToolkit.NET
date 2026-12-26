@@ -922,6 +922,8 @@ sample prints them. Audio encoders are not chosen.
 was recorded can be played even if the process dies before `Stop`: in a test of ten seconds, all but two frames. A file
 that was cut off has no length of its own (Windows reports zero and cannot seek in it, though it plays and transcodes it);
 transcoding or remuxing it gives an ordinary file. `.mp4`, `.m4v` and `.m4a` only; `--fragmented` in the sample.
+`new MediaFoundationTranscoder { Fragmented = true }` writes a transcode or a stream copy in fragments too, for a player
+or server that wants them; it saves nothing from a job cut short, whose output never appears.
 
 **Converting frames and sound.** `MediaFoundationVideoConverter` changes the pixel format and size of a `VideoFrame` (the
 picture is stretched; the frame rate stays), and `MediaFoundationAudioConverter` the sample format, rate and channel count

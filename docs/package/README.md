@@ -247,7 +247,7 @@ Beyond the shared interfaces, each backend offers what its stack does:
   `AudioSession`, `AudioDeviceNotifications`), camera controls, a Media
   Foundation player (into a window, with subtitles and an audio filter of your
   own), prober and transcoder (with stream copy into MP4 and subtitle burn-in),
-  fragmented MP4 recording, an audio mixer that adds by timestamps (`MediaFoundationAudioMixer`), MIDI
+  fragmented MP4 recording and transcoding, an audio mixer that adds by timestamps (`MediaFoundationAudioMixer`), MIDI
   ports (`MidiOutput`, `MidiInput`), picture files (`ImageFiles`), thumbnails and
   file properties (`ShellThumbnails`, `ShellProperties`).
 - **mpv:** `MpvNode` properties and commands, tracks, chapters and metadata,
