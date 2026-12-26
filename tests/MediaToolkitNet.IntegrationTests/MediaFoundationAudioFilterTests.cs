@@ -20,6 +20,7 @@ namespace MediaToolkitNet.IntegrationTests;
 /// transform Media Foundation itself calls. What passes is measured at the frames the player hands out and, in one test, at the
 /// sound that reaches Windows.
 /// </summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationAudioFilterTests
 {

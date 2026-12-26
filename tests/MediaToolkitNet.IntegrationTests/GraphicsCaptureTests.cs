@@ -211,6 +211,7 @@ public sealed class TestWindow : IDisposable
 /// Windows.Graphics.Capture on windows this test draws itself, in colours that are known, so a frame is checked
 /// against what is on the window rather than against another capture.
 /// </summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows")]
 public unsafe class GraphicsCaptureTests
 {

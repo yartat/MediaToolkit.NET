@@ -93,6 +93,7 @@ public sealed unsafe class PointerFactAttribute : FactAttribute
 }
 
 /// <summary>Desktop Duplication: the monitors, and a picture of one checked against GDI's.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows")]
 public unsafe class DesktopCaptureTests(ITestOutputHelper log)
 {

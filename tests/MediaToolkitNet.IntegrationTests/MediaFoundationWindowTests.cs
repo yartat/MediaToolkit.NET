@@ -19,6 +19,7 @@ using Xunit.Abstractions;
 namespace MediaToolkitNet.IntegrationTests;
 
 /// <summary>The player drawing into a window of the test's own, read back with Windows.Graphics.Capture.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationWindowTests(ITestOutputHelper log)
 {

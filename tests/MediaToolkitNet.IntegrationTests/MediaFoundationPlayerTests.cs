@@ -68,6 +68,7 @@ public sealed class MediaPlayerSoundAndFFmpegFactAttribute : FactAttribute
 /// The player on the Media Engine, with a two-second file of one colour and a 440 Hz tone. Frames come back from the engine's
 /// frame server; the sound is played by Windows and heard by capturing this process's own output.
 /// </summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public unsafe class MediaFoundationPlayerTests
 {

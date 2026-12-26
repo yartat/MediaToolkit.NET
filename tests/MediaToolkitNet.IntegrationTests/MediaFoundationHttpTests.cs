@@ -138,6 +138,7 @@ internal sealed class LocalHttpFile : IDisposable
 }
 
 /// <summary>Media Foundation reading a file over HTTP: the prober, the transcoder and the player.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationHttpTests
 {

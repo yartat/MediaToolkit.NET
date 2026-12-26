@@ -14,6 +14,7 @@ using Xunit;
 namespace MediaToolkitNet.IntegrationTests;
 
 /// <summary>The text tracks of the Media Engine, with subtitle files written by the tests.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationSubtitleTests
 {
