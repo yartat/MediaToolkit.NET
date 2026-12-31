@@ -1,4 +1,4 @@
-﻿#region Copyright
+#region Copyright
 // Copyright (c) 2026 Yaroslav V Tatarenko.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
@@ -33,6 +33,7 @@ static int Usage()
           decode <file> [seconds]      decode with FFmpeg and report frame stats
           rec-audio <seconds>          capture audio from the default device
           rec-video <seconds>          capture video from the default camera
+          convert [seconds]            convert camera frames to 320x240 BGRA and microphone sound to 16 kHz mono (Windows only)
           rec-file <seconds> <file>    record the camera to a file
           rec-audio-file <sec> <file>  record audio to a file
                                        either takes --fragmented: an MP4 that plays even if the recording is cut off (Windows only)
@@ -47,9 +48,16 @@ static int Usage()
           gst-run <pipeline> [seconds] run a gst-launch pipeline (Linux only)
           wasapi-modes [seconds]       mix formats, shared periods and exclusive support of the default endpoints; records for a few
                                        seconds in each mode and plays a quiet tone in each (Windows only)
+          mf-mix [seconds]             mix a 440 Hz tone at full volume and a 1000 Hz tone at half, in different formats, and
+                                       measure what is in the result (Windows only)
+          midi [devices|play [port]|listen <port> [seconds]]
+                                       list the MIDI ports, play a short tune on an output, or print what an input receives
+                                       (Windows only)
+          mic-effects                  the echo, noise and other effects on the default microphone, plain and for communications
+                                       (Windows 11 only)
           mf-bench <file> [width]      transcode with Media Foundation on the graphics card and in memory, and compare the time and
                                        processor time (Windows only)
-          mf-play <file|URL> [seconds] play with the Media Foundation Media Engine: Windows plays the sound, the frames are counted (Windows only)
+          mf-play <file|URL> [seconds] [--rate R] [--loop] [--track N] [--output ID] [--subtitles FILE] [--subtitle-track N] [--window] [--gain G] play with the Media Foundation Media Engine: Windows plays the sound, picture and sound frames are counted (Windows only); with --window the media keys work
           gst-play <file|URL> [seconds] [--video-sink ximagesink] [--audio-sink pulsesink] [--window <X11 id>]
                                play with GStreamer's playbin3: count the frames it hands back, or render them (Linux only)
           gst-mix <file.flac|.m4a> [seconds]  mix two tones with GStreamer, a quiet one over a louder one, and record the mix (Linux only)
@@ -64,6 +72,8 @@ static int Usage()
     Console.Write(ReadCommand.Usage);
     Console.Write(DesktopCommand.Usage);
     Console.Write(DesktopCommand.WindowUsage);
+    Console.Write(GpuConvertCommand.Usage);
+    Console.Write(GpuRecordCommand.Usage);
     Console.Write(ShellCommand.Usage);
     Console.Write(ProcessAudioCommand.Usage);
     return 1;
@@ -86,7 +96,10 @@ static int Run(string[] args)
             "decode" => Decode(Argument(args, 1, "file path"), Seconds(args, 2, 5)),
             "rec-audio" => RecordAudio(Seconds(args, 1, 3)),
             "rec-video" => RecordVideo(Seconds(args, 1, 3)),
+            "convert" => Convert(Seconds(args, 1, 3)),
             "desktop" => DesktopCommand.Run(args),
+            "gpu-convert" => GpuConvertCommand.Run(args),
+            "gpu-record" => GpuRecordCommand.Run(args),
             "tags" => ShellCommand.Tags(args),
             "thumbnail" => ShellCommand.Thumbnail(args),
             "image" => ShellCommand.Image(args),
@@ -102,8 +115,11 @@ static int Run(string[] args)
             "gst-dot" => DumpGStreamerGraph(Argument(args, 1, "pipeline"), Argument(args, 2, "output file path"), Seconds(args, 3, 1)),
             "gst-run" => RunGStreamerPipeline(Argument(args, 1, "pipeline"), Seconds(args, 2, 10)),
             "wasapi-modes" => WasapiModes(Seconds(args, 1, 2)),
+            "mf-mix" => MixTones(Seconds(args, 1, 1)),
+            "midi" => Midi(args),
+            "mic-effects" => MicrophoneEffects(),
             "mf-bench" => BenchmarkMediaFoundation(Argument(args, 1, "file"), args.Length > 2 ? int.Parse(args[2]) : null),
-            "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10)),
+            "mf-play" => PlayWithMediaFoundation(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-play" => PlayWithGStreamer(Argument(args, 1, "file or URL"), Seconds(args, 2, 10), args),
             "gst-mix" => MixWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
             "gst-compose" => ComposeWithGStreamer(Argument(args, 1, "output file path"), Seconds(args, 2, 3)),
@@ -347,9 +363,19 @@ static int RecordAudio(int seconds)
 
     var blocks = 0;
     var peak = 0.0;
+    var started = Stopwatch.GetTimestamp();
+    TimeSpan? first = null;
+    var gaps = 0;
 
     capture.FrameCaptured += (in AudioFrame frame) =>
     {
+        // WASAPI says when each packet was recorded; the first one and the gaps matter when sound is put beside video.
+        if (OperatingSystem.IsWindows() && capture is WasapiCapture wasapi)
+        {
+            first ??= wasapi.PacketClockTime - Stopwatch.GetElapsedTime(0, started);
+            gaps += blocks > 0 && wasapi.PacketDiscontinuity ? 1 : 0;
+        }
+
         blocks++;
         peak = Math.Max(peak, PeakOf(frame));
     };
@@ -361,6 +387,10 @@ static int RecordAudio(int seconds)
     capture.Stop();
 
     Console.WriteLine($"Blocks received: {blocks}, peak level: {peak:0.000}");
+    if (first is { } at)
+    {
+        Console.WriteLine($"First sample recorded {at.TotalMilliseconds:0} ms after the start, gaps flagged: {gaps}");
+    }
     return 0;
 }
 
@@ -418,6 +448,92 @@ static int RecordVideo(int seconds)
 
     Console.WriteLine($"Frames received: {frames} ({frames / (double)seconds:0.0} fps)");
     return 0;
+}
+
+static int Convert(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("convert is Windows only.");
+        return 1;
+    }
+
+    // Each part reports what it lacks and leaves the other to run.
+    var video = Try("video", () => ConvertCamera(seconds));
+    var audio = Try("audio", () => ConvertMicrophone(seconds));
+    return video && audio ? 0 : 3;
+
+    static bool Try(string what, Action convert)
+    {
+        try
+        {
+            convert();
+            return true;
+        }
+        catch (Exception ex) when (ex is MediaToolkitNetException or MediaBackendUnavailableException or ArgumentException)
+        {
+            Console.Error.WriteLine($"No {what}: {ex.Message}");
+            return false;
+        }
+    }
+}
+
+static void ConvertCamera(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    using var capture = MediaToolkitNetBackends.CreateVideoCapture(VideoCaptureSettings.Default);
+    var target = new VideoFormat(320, 240, PixelFormat.Bgra32, capture.Format.FrameRate);
+    using var converter = new MediaFoundationVideoConverter(capture.Format, target);
+    Console.WriteLine($"Video: {capture.Format} -> {target}");
+
+    var captured = 0;
+    var converted = 0;
+    capture.FrameCaptured += (in VideoFrame frame) =>
+    {
+        captured++;
+        converter.Convert(frame, (in VideoFrame _) => converted++);
+    };
+    capture.Failed += (_, error) => Console.Error.WriteLine($"  failure: {error.Message}");
+
+    capture.Start();
+    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+    capture.Stop();
+
+    Console.WriteLine($"Frames: {captured} captured, {converted} converted");
+}
+
+static void ConvertMicrophone(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        return;
+    }
+
+    using var capture = MediaToolkitNetBackends.CreateAudioCapture(AudioCaptureSettings.Default);
+    var target = new AudioFormat(16000, 1, SampleFormat.S16);
+    using var converter = new MediaFoundationAudioConverter(capture.Format, target);
+    Console.WriteLine($"Audio: {capture.Format} -> {target}");
+
+    long captured = 0;
+    long converted = 0;
+    AudioFrameHandler count = (in AudioFrame output) => converted += output.SampleCount;
+    capture.FrameCaptured += (in AudioFrame frame) =>
+    {
+        captured += frame.SampleCount;
+        converter.Convert(frame, count);
+    };
+    capture.Failed += (_, error) => Console.Error.WriteLine($"  failure: {error.Message}");
+
+    capture.Start();
+    Thread.Sleep(TimeSpan.FromSeconds(seconds));
+    capture.Stop();
+    converter.Flush(count);
+
+    Console.WriteLine($"Samples: {captured} captured, {converted} converted");
 }
 
 static int RecordToFile(int seconds, string outputPath, MediaCodec codec, bool fragmented)
@@ -946,6 +1062,183 @@ static int CaptureScreenWithGStreamer(int seconds, string[] args)
     return frames > 0 ? 0 : 1;
 }
 
+static unsafe int MixTones(int seconds)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("The Media Foundation mixer is Windows only.");
+        return 2;
+    }
+
+    const int Rate = 48000;
+    var output = new AudioFormat(Rate, 2, SampleFormat.S16);
+    var tones = new[] { (Hz: 440.0, Volume: 1.0, Format: new AudioFormat(Rate, 1, SampleFormat.F32)), (Hz: 1000.0, Volume: 0.5, Format: new AudioFormat(22050, 1, SampleFormat.S16)) };
+    var mixed = new List<float>();
+    using var mixer = new MediaToolkitNet.Windows.MediaFoundationAudioMixer(output);
+    mixer.FrameMixed += (in AudioFrame frame) =>
+    {
+        var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(frame.Interleaved);
+        for (var i = 0; i < frame.SampleCount; i++)
+        {
+            mixed.Add(samples[i * 2] / 32768f);
+        }
+    };
+
+    var ids = new int[tones.Length];
+    for (var t = 0; t < tones.Length; t++)
+    {
+        ids[t] = mixer.AddInput(tones[t].Format, tones[t].Volume);
+    }
+    for (var n = 0; n < seconds * 100; n++)
+    {
+        for (var t = 0; t < tones.Length; t++)
+        {
+            var format = tones[t].Format;
+            var block = format.SampleRate / 100;
+            var data = new byte[block * format.BlockAlign];
+            for (var i = 0; i < block; i++)
+            {
+                var value = 0.5 * Math.Sin(2 * Math.PI * tones[t].Hz * (((long)n * block) + i) / format.SampleRate);
+                if (format.SampleFormat == SampleFormat.F32)
+                {
+                    BitConverter.TryWriteBytes(data.AsSpan(i * 4), (float)value);
+                }
+                else
+                {
+                    BitConverter.TryWriteBytes(data.AsSpan(i * 2), (short)(value * 32767));
+                }
+            }
+
+            fixed (byte* p = data)
+            {
+                mixer.Push(ids[t], new AudioFrame(format, TimeSpan.FromSeconds(n / 100.0), block, p));
+            }
+        }
+    }
+
+    mixer.EndOfStream();
+    double Level(double hz)
+    {
+        double re = 0, im = 0;
+        var from = mixed.Count / 4;
+        var to = mixed.Count * 3 / 4;
+        for (var n = from; n < to; n++)
+        {
+            re += mixed[n] * Math.Cos(2 * Math.PI * hz * n / Rate);
+            im += mixed[n] * Math.Sin(2 * Math.PI * hz * n / Rate);
+        }
+
+        return 2 * Math.Sqrt((re * re) + (im * im)) / (to - from);
+    }
+
+    Console.WriteLine($"{mixed.Count} samples in {output}");
+    Console.WriteLine($"  440 Hz {Level(440):0.000} (expected 0.500)");
+    Console.WriteLine($" 1000 Hz {Level(1000):0.000} (expected 0.250)");
+    Console.WriteLine($"  700 Hz {Level(700):0.000} (expected 0)");
+    return Math.Abs(Level(440) - 0.5) < 0.02 && Math.Abs(Level(1000) - 0.25) < 0.02 && Level(700) < 0.01 ? 0 : 1;
+}
+
+static int Midi(string[] args)
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("The WinMM MIDI ports are Windows only.");
+        return 2;
+    }
+
+    var outputs = MediaToolkitNet.Windows.MidiOutput.GetDevices();
+    var inputs = MediaToolkitNet.Windows.MidiInput.GetDevices();
+    switch (args.Length > 1 ? args[1] : "devices")
+    {
+        case "devices":
+            foreach (var d in outputs)
+            {
+                Console.WriteLine($"out {d.Index}: {d.Name}");
+            }
+
+            foreach (var d in inputs)
+            {
+                Console.WriteLine($"in  {d.Index}: {d.Name}");
+            }
+
+            return outputs.Count + inputs.Count > 0 ? 0 : 1;
+        case "play":
+            using (var output = new MediaToolkitNet.Windows.MidiOutput(args.Length > 2 ? outputs[int.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture)] : null))
+            {
+                // A C major arpeggio on piano, then a chord.
+                output.Send(MediaToolkitNet.Windows.MidiMessage.ProgramChange(0, 0));
+                foreach (var note in new[] { 60, 64, 67, 72 })
+                {
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOn(0, note, 90));
+                    Thread.Sleep(250);
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOff(0, note));
+                }
+
+                foreach (var note in new[] { 60, 64, 67 })
+                {
+                    output.Send(MediaToolkitNet.Windows.MidiMessage.NoteOn(0, note, 80));
+                }
+
+                Thread.Sleep(800);
+                output.Reset();
+            }
+
+            return 0;
+        case "listen":
+            var port = inputs.FirstOrDefault(d => d.Index == int.Parse(Argument(args, 2, "input port number"), System.Globalization.CultureInfo.InvariantCulture))
+                ?? throw new ArgumentException("no such input port; see 'midi devices'");
+            using (var input = new MediaToolkitNet.Windows.MidiInput(port))
+            {
+                var count = 0;
+                input.MessageReceived += (_, m) =>
+                {
+                    Interlocked.Increment(ref count);
+                    Console.WriteLine($"{m.Timestamp.TotalSeconds,7:0.000} s  {m.Message.Status:X2} {m.Message.Data1:X2} {m.Message.Data2:X2}  kind {m.Message.Kind:X2} channel {m.Message.Channel?.ToString() ?? "-"}");
+                };
+                input.Start();
+                Thread.Sleep(TimeSpan.FromSeconds(Seconds(args, 3, 10)));
+                Console.WriteLine($"{count} messages");
+                return count > 0 ? 0 : 1;
+            }
+
+        default:
+            Console.Error.WriteLine("midi: devices, play [port] or listen <port> [seconds]");
+            return 2;
+    }
+}
+
+static int MicrophoneEffects()
+{
+    if (!OperatingSystem.IsWindows())
+    {
+        Console.Error.WriteLine("WASAPI is Windows only.");
+        return 2;
+    }
+
+    foreach (var category in new[] { AudioStreamCategory.Other, AudioStreamCategory.Communications })
+    {
+        using var capture = new WasapiCapture(AudioCaptureSettings.Default, options: new WasapiStreamOptions(category));
+        var effects = capture.GetEffects();
+        Console.WriteLine($"category {category}: {(effects.Count == 0 ? "no effects" : "")}");
+        foreach (var effect in effects)
+        {
+            Console.WriteLine($"  {effect.Type}: {(effect.IsOn ? "on" : "off")}, {(effect.CanSwitch ? "can" : "cannot")} be switched ({effect.Id})");
+        }
+
+        try
+        {
+            capture.SetEchoReference(null);
+            Console.WriteLine("  the echo reference can be chosen");
+        }
+        catch (NotSupportedException ex)
+        {
+            Console.WriteLine($"  {ex.Message}");
+        }
+    }
+
+    return 0;
+}
+
 static int WasapiModes(int seconds)
 {
     if (!OperatingSystem.IsWindows())
@@ -1091,7 +1384,7 @@ static int BenchmarkMediaFoundation(string input, int? width)
     return 0;
 }
 
-static int PlayWithMediaFoundation(string source, int seconds)
+static int PlayWithMediaFoundation(string source, int seconds, string[] args)
 {
     if (!OperatingSystem.IsWindows())
     {
@@ -1099,7 +1392,88 @@ static int PlayWithMediaFoundation(string source, int seconds)
         return 2;
     }
 
-    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer();
+    string? Option(string name) => Array.IndexOf(args, name) is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : null;
+
+    var window = args.Contains("--window") ? OpenWindow() : 0;
+
+    // With a window the media keys and the volume flyout work too. Declared before the player, so that it is still there
+    // when the player says goodbye.
+    using var controls = window != 0 && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240)
+        ? new MediaToolkitNet.Windows.MediaTransportControls(window)
+        : null;
+    using var player = new MediaToolkitNet.Windows.MediaFoundationPlayer
+    {
+        Loop = args.Contains("--loop"),
+        VideoWindowHandle = window,
+    };
+    if (controls is not null && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
+    {
+        controls.Title = Path.GetFileName(source);
+        controls.ButtonPressed += (_, button) =>
+        {
+            Console.WriteLine($"button: {button}");
+            if (!OperatingSystem.IsWindows())
+            {
+                return;
+            }
+
+            if (button == MediaToolkitNet.Windows.MediaButton.Play)
+            {
+                player.Play();
+            }
+            else if (button == MediaToolkitNet.Windows.MediaButton.Pause)
+            {
+                player.Pause();
+            }
+            else if (button == MediaToolkitNet.Windows.MediaButton.Stop)
+            {
+                player.Stop();
+            }
+        };
+        player.StateChanged += (_, e) =>
+        {
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 10240))
+            {
+                controls.Status = e.Current;
+            }
+        };
+    }
+
+    if (Option("--gain") is { } gain)
+    {
+        // A filter of ours inside the engine's audio path: every sample is multiplied before it is heard.
+        var factor = float.Parse(gain, System.Globalization.CultureInfo.InvariantCulture);
+        player.AudioFilter = (in AudioFormat format, TimeSpan _, Span<byte> block) =>
+        {
+            if (format.SampleFormat == SampleFormat.F32)
+            {
+                foreach (ref var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(block))
+                {
+                    v *= factor;
+                }
+            }
+            else
+            {
+                foreach (ref var v in System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(block))
+                {
+                    v = (short)Math.Clamp(v * factor, short.MinValue, short.MaxValue);
+                }
+            }
+        };
+    }
+
+    if (Option("--rate") is { } rate)
+    {
+        player.PlaybackRate = double.Parse(rate, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    if (Option("--output") is { } id)
+    {
+        player.OutputDevice = new MediaToolkitNet.Windows.WasapiDeviceEnumerator()
+            .Enumerate(MediaToolkitNet.Abstractions.Devices.MediaDeviceKind.AudioRender)
+            .FirstOrDefault(d => d.Id == id) ?? throw new ArgumentException($"no audio output with id {id}; see 'devices'");
+    }
+
     long frames = 0;
     var last = TimeSpan.Zero;
     var ended = new ManualResetEventSlim();
@@ -1107,6 +1481,13 @@ static int PlayWithMediaFoundation(string source, int seconds)
     {
         frames++;
         last = frame.Timestamp;
+    };
+    long samples = 0;
+    var sound = "none";
+    player.AudioFrameDecoded += (in AudioFrame frame) =>
+    {
+        samples += frame.SampleCount;
+        sound = frame.Format.ToString();
     };
     player.StateChanged += (_, e) =>
     {
@@ -1120,10 +1501,70 @@ static int PlayWithMediaFoundation(string source, int seconds)
 
     player.Open(source);
     Console.WriteLine($"duration {player.Duration.TotalSeconds:0.00} s, seekable {player.CanSeek}");
+    if (Option("--track") is { } track)
+    {
+        player.AudioTrack = int.Parse(track, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    for (var i = 0; i < player.AudioTracks.Count; i++)
+    {
+        Console.WriteLine($"audio track {i}: {player.AudioTracks[i].Language ?? "no language"}{(i == player.AudioTrack ? " (playing)" : string.Empty)}");
+    }
+
+    player.SubtitlesChanged += (_, shown) =>
+    {
+        foreach (var subtitle in shown)
+        {
+            Console.WriteLine($"subtitle at {subtitle.Start.TotalSeconds:0.00} s: {subtitle.Text}");
+        }
+    };
+    if (Option("--subtitles") is { } file)
+    {
+        player.SubtitleTrack = player.AddSubtitles(file);
+    }
+
+    if (Option("--subtitle-track") is { } chosen)
+    {
+        player.SubtitleTrack = int.Parse(chosen, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    for (var i = 0; i < player.SubtitleTracks.Count; i++)
+    {
+        var text = player.SubtitleTracks[i];
+        Console.WriteLine($"subtitle track {i}: {text.Language ?? "no language"}{(text.Embedded ? ", in the media" : string.Empty)}{(i == player.SubtitleTrack ? " (shown)" : string.Empty)}");
+    }
+
     player.Play();
     ended.Wait(TimeSpan.FromSeconds(seconds));
     Console.WriteLine($"{frames} video frames (last at {last.TotalSeconds:0.00} s), position {player.Position.TotalSeconds:0.00} s");
+    Console.WriteLine($"{samples} audio samples per channel, {sound}");
     return player.Position > TimeSpan.Zero ? 0 : 1;
+}
+
+// A plain window on a thread that answers its messages; closing it leaves the playback going.
+static nuint OpenWindow()
+{
+    var opened = new TaskCompletionSource<nint>();
+    new Thread(() =>
+    {
+        // WS_OVERLAPPEDWINDOW | WS_VISIBLE, and SS_BLACKRECT so that it is not empty before the first picture.
+        opened.SetResult(CreateWindowExW(0, "STATIC", "MediaToolkitNet player", 0x10CF0004, 100, 100, 960, 540, 0, 0, 0, 0));
+        while (GetMessageW(out var message, 0, 0, 0) > 0)
+        {
+            DispatchMessageW(ref message);
+        }
+    })
+    { IsBackground = true }.Start();
+    return (nuint)opened.Task.Result;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern nint CreateWindowExW(uint extendedStyle, string className, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint parameter);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetMessageW(out WindowMessage message, nint window, uint min, uint max);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern nint DispatchMessageW(ref WindowMessage message);
 }
 
 static int PlayWithGStreamer(string source, int seconds, string[] args)
@@ -1318,3 +1759,7 @@ static int RunGStreamerPipeline(string pipeline, int seconds)
     graph.Stop();
     return 0;
 }
+
+// MSG, of which only the size matters here.
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, Size = 48)]
+internal struct WindowMessage;

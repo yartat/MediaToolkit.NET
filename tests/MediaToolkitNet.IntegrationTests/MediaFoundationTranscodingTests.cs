@@ -252,8 +252,7 @@ public class MediaFoundationTranscodingTests
 
         (string Why, TranscodeRequest Request)[] cases =
         [
-            ("copy", new TranscodeRequest("o.mp4") { Inputs = [input], Streams = [OutputStream.Copy(video)] }),
-            ("no streams", TranscodeRequest.Remux(input, "o.mp4")),
+            ("copy by language", new TranscodeRequest("o.mp4") { Inputs = [input], Streams = [OutputStream.Copy(StreamSource.First(MediaStreamKind.Audio, "eng"))] }),
             ("vp9", Video(input, new VideoOutputSettings(MediaCodec.Vp9))),
             ("encoder name", Video(input, new VideoOutputSettings { EncoderName = "libx264" })),
             ("quality", Video(input, new VideoOutputSettings { Quality = 23 })),

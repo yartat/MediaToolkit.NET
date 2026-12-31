@@ -145,7 +145,7 @@ internal unsafe partial interface IDirect3D11CaptureFrame : IInspectable
     int GetSurface(void** surface);
 
     [PreserveSig]
-    int GetSystemRelativeTime();
+    int GetSystemRelativeTime(long* time);
 
     [PreserveSig]
     int GetContentSize(SizeInt32* size);

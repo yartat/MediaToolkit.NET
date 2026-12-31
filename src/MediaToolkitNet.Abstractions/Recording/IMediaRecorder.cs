@@ -91,6 +91,12 @@ public enum MediaCodec
 
     /// <summary>Blu-ray bitmap subtitles (PGS). Can be copied, not produced from text.</summary>
     Pgs,
+
+    /// <summary>Apple Lossless (ALAC) audio.</summary>
+    Alac,
+
+    /// <summary>Windows Media Audio 2 (WMA).</summary>
+    Wma,
 }
 
 /// <summary>

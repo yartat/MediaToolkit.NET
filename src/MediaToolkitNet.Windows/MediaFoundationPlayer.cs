@@ -3,9 +3,12 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 using System.Runtime.Versioning;
 using MediaToolkitNet.Abstractions;
+using MediaToolkitNet.Abstractions.Devices;
 using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Abstractions.Playback;
@@ -15,14 +18,20 @@ using MediaToolkitNet.Windows.Native;
 
 namespace MediaToolkitNet.Windows;
 
+/// <summary>One audio track of the media open in a <see cref="MediaFoundationPlayer"/>.</summary>
+/// <param name="Language">The language the file names for it, or <see langword="null"/> when it names none.</param>
+public sealed record MediaFoundationAudioTrack(string? Language);
+
 /// <summary>
 /// Plays a file or URL with the Media Foundation Media Engine. Windows plays the sound itself on the default device; the
 /// picture is handed back as <see cref="PixelFormat.Bgra32"/> frames from the engine's frame server.
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="AudioFrameDecoded"/> is never raised: the Media Engine does not give out the sound it plays. Take audio from
-/// the FFmpeg player, or capture it with <see cref="WasapiCapture.ForProcess"/>. Nothing is drawn into a window.
+/// <see cref="AudioFrameDecoded"/> hands out the sound on its way to the device, as interleaved F32 or S16, before
+/// <see cref="Volume"/> is applied and ahead of it being heard: go by the frame's timestamp, not by when it arrives. It is
+/// raised on a Media Foundation thread, and a handler that takes long holds up the sound. With
+/// <see cref="VideoWindowHandle"/> the picture is drawn into a window as well.
 /// </para>
 /// <para>
 /// Which files open is what the codecs installed in Windows can decode. Frames are raised on a thread of the player's own,
@@ -30,7 +39,7 @@ namespace MediaToolkitNet.Windows;
 /// </para>
 /// </remarks>
 [SupportedOSPlatform("windows")]
-public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
+public sealed unsafe partial class MediaFoundationPlayer : IMediaPlayer
 {
     private const string BackendName = "windows";
     private static readonly TimeSpan OpenTimeout = TimeSpan.FromSeconds(20);
@@ -44,7 +53,7 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
 
     // The engine's own reference, and the generated wrapper that calls it; the wrapper holds a reference of its own.
     private ComPtr _engine;
-    private IMFMediaEngine? _media;
+    private IMFMediaEngineEx? _media;
     private ComPtr _manager;
     private ComRef<ID3D11Device> _device;
     private ComRef<ID3D11DeviceContext> _context;
@@ -56,8 +65,20 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     private PlaybackState _state = PlaybackState.Closed;
     private string? _error;
     private double _volume = 1.0;
+    private double _rate = 1.0;
+    private bool _loop;
+    private bool _audioHandlerThrew;
+    private bool _audioFilterThrew;
+    private MediaDevice? _output;
+    private uint[] _audioStreams = [];
+    private MediaFoundationAudioTrack[] _audioTracks = [];
     private int _width;
     private int _height;
+    private ComRef<IDXGISwapChain> _swapChain;
+    private nint _window;
+    private SubtitleOverlay? _overlay;
+    private bool _overlayFailed;
+    private (int Width, int Height) _windowSize;
     private bool _opening;
     private bool _disposed;
 
@@ -96,6 +117,119 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
     }
 
+    /// <summary>How fast the media plays: 1 is normal speed. Kept from one <see cref="Open"/> to the next.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">The rate is not a finite number above zero.</exception>
+    /// <exception cref="MediaToolkitNetException">
+    /// Windows cannot play the open media at this rate. A rate set before <see cref="Open"/> is refused by it.
+    /// </exception>
+    public double PlaybackRate
+    {
+        get => _rate;
+        set
+        {
+            if (!double.IsFinite(value) || value <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, "The rate must be a finite number above zero.");
+            }
+
+            if (_media is not null)
+            {
+                ApplyRate(value);
+            }
+
+            _rate = value;
+        }
+    }
+
+    /// <summary>
+    /// Whether the media starts over when it reaches its end. A looped player never reaches <see cref="PlaybackState.Ended"/>.
+    /// </summary>
+    public bool Loop
+    {
+        get => _loop;
+        set
+        {
+            if (_media is { } media)
+            {
+                HResult.ThrowIfFailed(media.SetLoop(value), "IMFMediaEngine::SetLoop");
+            }
+
+            _loop = value;
+        }
+    }
+
+    /// <summary>
+    /// The render endpoint the sound is played on, as <see cref="WasapiDeviceEnumerator"/> lists them, or
+    /// <see langword="null"/> for the default one.
+    /// </summary>
+    /// <exception cref="ArgumentException">The device is not an audio output.</exception>
+    /// <exception cref="MediaToolkitNetException">
+    /// There is no such device. A device set before <see cref="Open"/> is refused by it.
+    /// </exception>
+    public MediaDevice? OutputDevice
+    {
+        get => _output;
+        set
+        {
+            if (value is not null && (value.Kind & MediaDeviceKind.AudioRender) == 0)
+            {
+                throw new ArgumentException($"{value.Name} is not an audio output.", nameof(value));
+            }
+
+            if (_media is not null)
+            {
+                ApplyOutput(value);
+            }
+
+            _output = value;
+        }
+    }
+
+    /// <summary>
+    /// A window to draw the picture into, as an <c>HWND</c>, or zero (the default) for none. It fills the client area, keeps
+    /// its shape between black bars and follows the size while frames come: a paused picture is stretched.
+    /// <see cref="VideoFrameDecoded"/> is raised as without a window. Set it before <see cref="Open"/>.
+    /// </summary>
+    public nuint VideoWindowHandle { get; set; }
+
+    /// <summary>The audio tracks of the open media, empty when nothing is open.</summary>
+    public IReadOnlyList<MediaFoundationAudioTrack> AudioTracks => _audioTracks;
+
+    /// <summary>The position in <see cref="AudioTracks"/> of the track that is heard, or -1 when there is none.</summary>
+    /// <remarks>The choice is the open media's: <see cref="Open"/> starts with the one Windows takes.</remarks>
+    public int AudioTrack
+    {
+        get
+        {
+            if (_media is { } media)
+            {
+                for (var i = 0; i < _audioStreams.Length; i++)
+                {
+                    int enabled;
+                    if (HResult.Succeeded(media.GetStreamSelection(_audioStreams[i], &enabled)) && enabled != 0)
+                    {
+                        return i;
+                    }
+                }
+            }
+
+            return -1;
+        }
+
+        set
+        {
+            Require();
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(value, _audioStreams.Length);
+            for (var i = 0; i < _audioStreams.Length; i++)
+            {
+                HResult.ThrowIfFailed(_media!.SetStreamSelection(_audioStreams[i], i == value ? 1 : 0), "IMFMediaEngineEx::SetStreamSelection");
+            }
+
+            HResult.ThrowIfFailed(_media!.ApplyStreamSelections(), "IMFMediaEngineEx::ApplyStreamSelections");
+        }
+    }
+
     /// <inheritdoc />
     public bool CanSeek => !_engine.IsNull && Duration > TimeSpan.Zero;
 
@@ -108,10 +242,17 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
     /// <inheritdoc />
     public event VideoFrameHandler? VideoFrameDecoded;
 
-#pragma warning disable CS0067 // The Media Engine plays the sound itself and hands none out; see the class remarks.
     /// <inheritdoc />
     public event AudioFrameHandler? AudioFrameDecoded;
-#pragma warning restore CS0067
+
+    /// <summary>
+    /// Changes the sound before it is handed out by <see cref="AudioFrameDecoded"/> and sent to the device: the handler gets each block
+    /// as interleaved F32 or S16 and edits it where it is. It runs inside a transform of the engine's audio path, which Media
+    /// Foundation calls on its own threads, ahead of the clock by what the engine has buffered, so a filter that is set while playing
+    /// applies a moment later. A handler that throws is reported once through <see cref="Failed"/> and is not called again until the
+    /// media is opened; the sound goes on unchanged.
+    /// </summary>
+    public AudioFilterHandler? AudioFilter { get; set; }
 
     /// <inheritdoc />
     public void Open(string uri)
@@ -127,6 +268,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             throw new MediaToolkitNetException(BackendName, $"could not open {uri}: there is no such file", 0);
         }
 
+        if (VideoWindowHandle != 0 && Wgc.IsWindow((nint)VideoWindowHandle) == 0)
+        {
+            throw new MediaToolkitNetException(BackendName, $"could not open {uri}: {VideoWindowHandle} is not a window", 0);
+        }
+
         Ole32.Initialize();
         MfApi.Startup();
         try
@@ -135,6 +281,11 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             _error = null;
             _loaded.Reset();
             CreateEngine();
+            HResult.ThrowIfFailed(_media!.SetLoop(_loop), "IMFMediaEngine::SetLoop");
+            if (_output is not null)
+            {
+                ApplyOutput(_output);
+            }
 
             HResult.ThrowIfFailed(_media!.SetSource(location), "IMFMediaEngine::SetSource");
             HResult.ThrowIfFailed(_media.Load(), "IMFMediaEngine::Load");
@@ -149,6 +300,8 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             }
 
             HResult.ThrowIfFailed(_media.SetVolume(_volume), "IMFMediaEngine::SetVolume");
+            ApplyRate(_rate);
+            ReadAudioTracks();
             StartPump();
         }
         catch
@@ -245,6 +398,74 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         TransitionTo(PlaybackState.Closed);
     }
 
+    private void ApplyRate(double rate)
+    {
+        if (!_media!.IsPlaybackRateSupported(rate))
+        {
+            throw new MediaToolkitNetException(BackendName, $"this media cannot be played at rate {rate.ToString(CultureInfo.InvariantCulture)}", 0);
+        }
+
+        // Loading puts the rate back to the default one, so both are set.
+        HResult.ThrowIfFailed(_media.SetDefaultPlaybackRate(rate), "IMFMediaEngine::SetDefaultPlaybackRate");
+        HResult.ThrowIfFailed(_media.SetPlaybackRate(rate), "IMFMediaEngine::SetPlaybackRate");
+    }
+
+    // The engine is asked only about a device that is there, so that a wrong one is named rather than failing later.
+    private void ApplyOutput(MediaDevice? device)
+    {
+        if (device is not null)
+        {
+            try
+            {
+                using var found = WasapiDeviceEnumerator.OpenDevice(device, DataFlow.Render);
+            }
+            catch (MediaToolkitNetException ex)
+            {
+                throw new MediaToolkitNetException(BackendName, $"there is no audio output {device.Name}", ex.NativeCode ?? 0);
+            }
+        }
+
+        using var endpoint = ComRef<IMFMediaEngineAudioEndpointId>.Borrow(_engine.Pointer);
+        HResult.ThrowIfFailed(endpoint.Value.SetAudioEndpointId(device?.Id), "IMFMediaEngineAudioEndpointId::SetAudioEndpointId");
+    }
+
+    private void ReadAudioTracks()
+    {
+        uint count;
+        HResult.ThrowIfFailed(_media!.GetNumberOfStreams(&count), "IMFMediaEngineEx::GetNumberOfStreams");
+
+        var streams = new List<uint>();
+        var tracks = new List<MediaFoundationAudioTrack>();
+        for (uint stream = 0; stream < count; stream++)
+        {
+            var key = WinGuids.MajorType;
+            PropVariant value = default;
+            HResult.ThrowIfFailed(_media.GetStreamAttribute(stream, &key, &value), "IMFMediaEngineEx::GetStreamAttribute(major type)");
+            var audio = value.Type == MediaEngine.VariantGuid && *(Guid*)value.Pointer == WinGuids.MediaTypeAudio;
+            _ = Shell.PropVariantClear(&value);
+            if (!audio)
+            {
+                continue;
+            }
+
+            // A file that names no language has no such attribute, and the call fails.
+            key = MediaEngine.StreamLanguage;
+            value = default;
+            string? language = null;
+            if (HResult.Succeeded(_media.GetStreamAttribute(stream, &key, &value)) && value.Type == MediaEngine.VariantString)
+            {
+                language = Marshal.PtrToStringUni(value.Pointer);
+            }
+
+            _ = Shell.PropVariantClear(&value);
+            streams.Add(stream);
+            tracks.Add(new MediaFoundationAudioTrack(language));
+        }
+
+        _audioStreams = [.. streams];
+        _audioTracks = [.. tracks];
+    }
+
     private static TimeSpan Seconds(double value) =>
         double.IsFinite(value) && value > 0 ? TimeSpan.FromSeconds(value) : TimeSpan.Zero;
 
@@ -287,7 +508,71 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
 
         _engine = new ComPtr(engine);
-        _media = ComRef<IMFMediaEngine>.Borrow(engine).Value;
+        _media = ComRef<IMFMediaEngineEx>.Borrow(engine).Value;
+
+        InsertAudioTap();
+        OpenTimedText();
+    }
+
+    // The engine gives no sound out, so an effect of our own stands in its audio path and looks at what passes. It is
+    // optional: a file that will not take it still plays, without the frames. It goes in before the source is set.
+    private void InsertAudioTap()
+    {
+        _audioHandlerThrew = false;
+        _audioFilterThrew = false;
+        var unknown = AudioTapTransform.CreatePointer(FilterAudio, DeliverAudio);
+        try
+        {
+            HResult.ThrowIfFailed(_media!.InsertAudioEffect(unknown, 1), "IMFMediaEngineEx::InsertAudioEffect");
+        }
+        finally
+        {
+            Com.Release(unknown);
+        }
+    }
+
+    // On a Media Foundation thread. A filter that threw is not called again until the media is opened.
+    private void FilterAudio(in AudioFormat format, TimeSpan timestamp, Span<byte> samples)
+    {
+        if (AudioFilter is not { } filter || _disposed || _audioFilterThrew)
+        {
+            return;
+        }
+
+        try
+        {
+            filter(in format, timestamp, samples);
+        }
+        catch (Exception ex)
+        {
+            _audioFilterThrew = true;
+            SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"the AudioFilter threw: {ex.Message}", 0));
+        }
+    }
+
+    // On a Media Foundation thread. A handler that threw gets no more sound until the media is opened again.
+    private void DeliverAudio(in AudioFrame frame)
+    {
+        if (AudioFrameDecoded is not { } handler || _disposed || _audioHandlerThrew)
+        {
+            return;
+        }
+
+        var outer = _inCallback;
+        _inCallback = true;
+        try
+        {
+            handler(in frame);
+        }
+        catch (Exception ex)
+        {
+            _audioHandlerThrew = true;
+            SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"an AudioFrameDecoded handler threw: {ex.Message}", 0));
+        }
+        finally
+        {
+            _inCallback = outer;
+        }
     }
 
     private void CreateDevice()
@@ -365,6 +650,10 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         description[8] = 0;
         description[9] = Dxgi.CpuAccessRead;
         _staging = CreateTexture(description);
+        if (VideoWindowHandle != 0)
+        {
+            CreateSwapChain((nint)VideoWindowHandle);
+        }
 
         _stopPump = new CancellationTokenSource();
         var token = _stopPump.Token;
@@ -391,6 +680,14 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             {
                 long time;
                 var due = _media!.OnVideoStreamTick(&time) == HResult.Ok;
+                // A window shows what is due in every state, so that a seek while paused is seen.
+                // A change of subtitles draws the same picture again with the new text.
+                if ((due || _redraw) && _window != 0)
+                {
+                    _redraw = false;
+                    Draw();
+                }
+
                 if (due && State == PlaybackState.Playing)
                 {
                     Deliver(new TimeSpan(time), token);
@@ -404,6 +701,82 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         catch (Exception ex)
         {
             SafeEvents.RaiseFailed(Failed, this, new MediaToolkitNetException(BackendName, $"reading a video frame failed: {ex.Message}", 0));
+        }
+    }
+
+    private void CreateSwapChain(nint window)
+    {
+        var iid = typeof(IDXGIFactory2).GUID;
+        void* factory;
+        HResult.ThrowIfFailed(Dxgi.CreateDXGIFactory1(&iid, &factory), "CreateDXGIFactory1");
+        using var held = ComRef<IDXGIFactory2>.Adopt(factory);
+
+        // DXGI_SWAP_CHAIN_DESC1: Width, Height (the window's), Format, Stereo, SampleDesc.Count, .Quality, BufferUsage
+        // (render target), BufferCount, Scaling (stretch), SwapEffect (flip discard), AlphaMode, Flags.
+        var description = stackalloc uint[12] { 0, 0, Dxgi.FormatB8G8R8A8, 0, 1, 0, 0x20, 2, 0, 4, 0, 0 };
+        void* chain;
+        HResult.ThrowIfFailed(
+            held.Value.CreateSwapChainForHwnd(_device.Pointer, window, description, null, null, &chain),
+            "IDXGIFactory2::CreateSwapChainForHwnd, drawing into the window (it has to be of this process)");
+        _swapChain = ComRef<IDXGISwapChain>.Adopt(chain);
+        _window = window;
+        _windowSize = default;
+        _overlayFailed = false;
+    }
+
+    // On the frame thread. A window that is gone or cannot be drawn into is left alone: playback does not depend on it.
+    private void Draw()
+    {
+        var client = stackalloc int[4];
+        if (Wgc.GetClientRect(_window, client) == 0 || client[2] <= 0 || client[3] <= 0)
+        {
+            return;
+        }
+
+        if (_windowSize != (client[2], client[3]))
+        {
+            if (HResult.Failed(_swapChain.Value.ResizeBuffers(0, (uint)client[2], (uint)client[3], 0, 0)))
+            {
+                return;
+            }
+
+            _windowSize = (client[2], client[3]);
+        }
+
+        var iid = typeof(ID3D11Texture2D).GUID;
+        void* surface;
+        if (HResult.Failed(_swapChain.Value.GetBuffer(0, &iid, &surface)))
+        {
+            return;
+        }
+
+        using var buffer = ComRef<ID3D11Texture2D>.Adopt(surface);
+        var black = 0xFF000000u; // MFARGB
+        if (HResult.Succeeded(_media!.TransferVideoFrame(buffer.Pointer, null, client, &black)))
+        {
+            DrawSubtitles(buffer.Pointer, client[2], client[3]);
+            _ = _swapChain.Value.Present(0, 0);
+        }
+    }
+
+    // The picture is shown without its text when that cannot be drawn: playback does not depend on it either.
+    private void DrawSubtitles(void* texture, int width, int height)
+    {
+        var text = _shown;
+        if (text.Length == 0 || _overlayFailed)
+        {
+            return;
+        }
+
+        try
+        {
+            (_overlay ??= new SubtitleOverlay(_device, _context)).Draw(texture, width, height, text);
+        }
+        catch (Exception ex)
+        {
+            _overlayFailed = true;
+            SafeEvents.RaiseFailed(
+                Failed, this, new MediaToolkitNetException(BackendName, $"drawing the subtitles failed: {ex.Message}", 0));
         }
     }
 
@@ -499,8 +872,12 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
         }
 
         _pump = null;
+        _audioStreams = [];
+        _audioTracks = [];
         _stopPump?.Dispose();
         _stopPump = null;
+
+        CloseTimedText();
 
         if (_media is { } media)
         {
@@ -510,12 +887,19 @@ public sealed unsafe class MediaFoundationPlayer : IMediaPlayer
             _engine.Dispose();
         }
 
+        ReleaseTimedTextNotify();
+
         if (_notify is not null)
         {
             Com.Release(_notify);
             _notify = null;
         }
 
+        _overlay?.Dispose();
+        _overlay = null;
+        _swapChain.Dispose();
+        _swapChain = default;
+        _window = 0;
         _staging.Dispose();
         _target.Dispose();
         _manager.Dispose();

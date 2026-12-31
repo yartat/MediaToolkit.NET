@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Diagnostics;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -42,6 +43,27 @@ public sealed class DesktopFactAttribute : FactAttribute
     }
 }
 
+/// <summary>A desktop fact that also needs a graphics card behind the monitor, not Microsoft's software or basic adapter.</summary>
+public sealed class DesktopVideoCardFactAttribute : FactAttribute
+{
+    private const int Microsoft = 0x1414;
+
+    /// <summary>Initializes a new instance of the <see cref="DesktopVideoCardFactAttribute"/> class.</summary>
+    public DesktopVideoCardFactAttribute()
+    {
+        Skip = new DesktopFactAttribute().Skip;
+        if (Skip is not null || !OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        // Asked of the list, not of a capture: attributes of one output are made while another of them still duplicates it.
+        if (GpuDevice.GetAdapters().FirstOrDefault(a => a.Outputs > 0) is { VendorId: Microsoft } adapter)
+        {
+            Skip = $"the monitor hangs on {adapter.Name}, which is no graphics card.";
+        }
+    }
+}
 /// <summary>
 /// A desktop fact that also needs Windows to show the pointer. A session nobody has a mouse in, a hosted CI runner for one,
 /// keeps it suppressed, and there is then no pointer to report or draw.
@@ -71,6 +93,7 @@ public sealed unsafe class PointerFactAttribute : FactAttribute
 }
 
 /// <summary>Desktop Duplication: the monitors, and a picture of one checked against GDI's.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows")]
 public unsafe class DesktopCaptureTests(ITestOutputHelper log)
 {
@@ -82,6 +105,20 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         outputs.Should().NotBeEmpty();
         outputs.Select(o => o.Index).Should().Equal(Enumerable.Range(0, outputs.Count));
         outputs.Should().OnlyContain(o => o.Width > 0 && o.Height > 0 && o.Name.StartsWith("\\\\.\\DISPLAY", StringComparison.Ordinal));
+    }
+
+    [DesktopFact]
+    public void AFrameSaysWhenItWasShownOnTheStopwatchClock()
+    {
+        var before = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()) - TimeSpan.FromSeconds(1);
+        using var capture = new DesktopCapture(0);
+        TimeSpan? inside = null;
+
+        capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => inside = capture.FrameClockTime).Should().BeTrue();
+
+        var now = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        inside.Should().NotBeNull();
+        inside!.Value.Should().BeGreaterThan(before).And.BeLessThanOrEqualTo(now);
     }
 
     [DesktopFact]
@@ -112,7 +149,7 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         pixels!.Length.Should().BeGreaterThanOrEqualTo((format.Height - 1) * stride + format.Width * 4);
     }
 
-    [DesktopFact]
+    [DesktopVideoCardFact]
     public void ThePixelsAreTheOnesGdiSees()
     {
         var output = DesktopCapture.GetOutputs()[0];
@@ -215,6 +252,127 @@ public unsafe class DesktopCaptureTests(ITestOutputHelper log)
         }
 
         seen.Should().BeTrue("a window appeared there");
+    }
+
+    [DesktopFact]
+    public void AnOwnDeviceIsOnTheMonitorsAdapter()
+    {
+        using var capture = new DesktopCapture(0);
+
+        capture.Device.Adapter.Outputs.Should().BeGreaterThan(0);
+    }
+
+    [DesktopVideoCardFact]
+    public void AGivenDeviceOfTheMonitorsAdapterIsUsedAndKept()
+    {
+        long monitor;
+        using (var own = new DesktopCapture(0))
+        {
+            monitor = own.Device.Adapter.Luid;
+        }
+
+        using var device = new GpuDevice(GpuDevice.GetAdapters().First(a => a.Luid == monitor));
+        using (var capture = new DesktopCapture(device))
+        {
+            capture.Device.Should().BeSameAs(device);
+            capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => { }).Should().BeTrue();
+        }
+
+        var format = new VideoFormat(64, 64, PixelFormat.Bgra32, 30);
+        var make = () => new D3D11VideoConverter(device, format, format).Dispose();
+        make.Should().NotThrow("the capture does not dispose a device it was given");
+    }
+
+    [DesktopFact]
+    public void ADeviceOfAnotherAdapterIsRefused()
+    {
+        var other = GpuDevice.GetAdapters().FirstOrDefault(a => a.Outputs == 0);
+        if (other is null)
+        {
+            return;
+        }
+
+        using var own = new DesktopCapture(0);
+        var monitor = own.Device.Adapter.Name;
+        own.Dispose();
+        using var device = new GpuDevice(other);
+
+        var act = () => new DesktopCapture(device);
+
+        act.Should().Throw<ArgumentException>().Which.Message.Should().Contain(other.Name).And.Contain(monitor);
+    }
+
+    [DesktopFact]
+    public void ATextureFrameShowsTheScreenAndReportsTheChangedAreas()
+    {
+        using var window = new TestWindow(DesktopCapture.GetOutputs()[0], new Rectangle(200, 200, 160, 120));
+        using var capture = new DesktopCapture(0);
+        var centre = new Point(280, 260);
+        var colour = Color.Empty;
+        Rectangle[] changed = [];
+        Thread.Sleep(200);
+
+        capture.TryGrabTexture(TimeSpan.FromSeconds(3), (in GpuFrame frame) =>
+        {
+            frame.Device.Should().BeSameAs(capture.Device);
+            changed = [.. capture.DirtyRectangles];
+            frame.CopyTo((in VideoFrame read) =>
+            {
+                var p = (centre.Y * read.Stride(0)) + (centre.X * 4);
+                var data = read.GetPlane(0);
+                colour = Color.FromArgb(data[p + 2], data[p + 1], data[p]);
+            });
+        }).Should().BeTrue();
+
+        colour.Should().Be(Color.FromArgb(TestWindow.Red, 100, 30));
+        changed.Should().Equal(new Rectangle(0, 0, capture.Format.Width, capture.Format.Height));
+    }
+
+    [DesktopFact]
+    public void BothDesktopEventsGetTheSamePictureTextureFirst()
+    {
+        using var capture = new DesktopCapture(0);
+        var order = new List<(string Kind, TimeSpan Time)>();
+        var both = new ManualResetEventSlim();
+        capture.FrameCaptured += (in VideoFrame frame) =>
+        {
+            lock (order)
+            {
+                order.Add(("memory", frame.Timestamp));
+            }
+
+            both.Set();
+        };
+        capture.TextureCaptured += (in GpuFrame frame) =>
+        {
+            lock (order)
+            {
+                order.Add(("texture", frame.Timestamp));
+            }
+        };
+
+        capture.Start();
+        both.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        capture.Stop();
+
+        lock (order)
+        {
+            order[0].Kind.Should().Be("texture");
+            order[1].Should().Be(("memory", order[0].Time));
+        }
+    }
+
+    [DesktopFact]
+    public void TexturesAreRefusedWithThePointer()
+    {
+        using var capture = new DesktopCapture(0, captureCursor: true);
+
+        var grab = () => capture.TryGrabTexture(TimeSpan.FromSeconds(1), (in GpuFrame _) => { });
+        var subscribe = () => capture.TextureCaptured += (in GpuFrame _) => { };
+
+        grab.Should().Throw<NotSupportedException>().Which.Message.Should().Contain("pointer");
+        subscribe.Should().Throw<NotSupportedException>().Which.Message.Should().Contain("pointer");
+        capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => { }).Should().BeTrue();
     }
 
     [DesktopFact]

@@ -85,22 +85,48 @@ public static unsafe class MediaFoundationCodecs
 
     // The transforms of a category, in the order Windows prefers them, by the format they write (encoders) or read
     // (decoders) when one is given. The caller releases each Activate.
-    internal static List<Entry> Enumerate(Guid category, Guid major, Guid? subtype, bool encoder)
+    internal static List<Entry> Enumerate(Guid category, Guid major, Guid? subtype, bool encoder, long? adapter = null)
     {
         var type = new MfApi.RegisterTypeInfo { MajorType = major, Subtype = subtype ?? Guid.Empty };
         var filter = subtype is null ? null : &type;
 
         void** activates;
         uint count;
-        HResult.ThrowIfFailed(
-            MfApi.MFTEnumEx(
-                category,
-                MfApi.EnumFlagAll | Transforms.SortAndFilter,
-                encoder ? null : filter,
-                encoder ? filter : null,
-                &activates,
-                &count),
-            "MFTEnumEx");
+        if (adapter is { } luid)
+        {
+            // Only the hardware transforms of that adapter.
+            void* attributes;
+            HResult.ThrowIfFailed(MfApi.MFCreateAttributes(&attributes, 1), "MFCreateAttributes");
+            using var owner = new ComPtr(attributes);
+            using (var store = ComRef<IMFAttributes>.Borrow(attributes))
+            {
+                var key = MfApi.EnumAdapterLuid;
+                HResult.ThrowIfFailed(store.Value.SetBlob(&key, (byte*)&luid, sizeof(long)), "SetBlob(MFT_ENUM_ADAPTER_LUID)");
+            }
+
+            HResult.ThrowIfFailed(
+                MfApi.MFTEnum2(
+                    category,
+                    Transforms.HardwareMft | Transforms.SortAndFilter,
+                    encoder ? null : filter,
+                    encoder ? filter : null,
+                    attributes,
+                    &activates,
+                    &count),
+                "MFTEnum2");
+        }
+        else
+        {
+            HResult.ThrowIfFailed(
+                MfApi.MFTEnumEx(
+                    category,
+                    MfApi.EnumFlagAll | Transforms.SortAndFilter,
+                    encoder ? null : filter,
+                    encoder ? filter : null,
+                    &activates,
+                    &count),
+                "MFTEnumEx");
+        }
 
         var result = new List<Entry>();
         for (var i = 0u; i < count; i++)

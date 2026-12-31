@@ -26,6 +26,12 @@ internal static unsafe partial class MediaEngine
     public static readonly Guid AttributeDxgiManager = new("065702da-1094-486d-8617-ee7cc4ee4648");
     public static readonly Guid AttributeVideoOutputFormat = new("5066893c-8cf9-42bc-8b8a-472212e52726");
 
+    public static readonly Guid StreamLanguage = new("00af2180-bdc2-423c-abca-f503593bc121");
+
+    // PROPVARIANT types.
+    public const ushort VariantString = 31;
+    public const ushort VariantGuid = 72;
+
     // IMFMediaEngine itself is the generated interface of IMFMediaEngine.cs, not slot constants.
 
     // MF_MEDIA_ENGINE_EVENT.

@@ -38,7 +38,7 @@ public static class ChildProbe
     /// <summary>Starts a scenario and returns at once, with its output redirected; the caller waits for it and disposes it.</summary>
     public static Process Start(string scenario, string media)
     {
-        var dll = Find("MediaToolkitNet.CrashProbe")
+        var dll = Find("tests", "MediaToolkitNet.CrashProbe")
             ?? throw new InvalidOperationException("The CrashProbe program is not built; build the solution first.");
         return Process.Start(new ProcessStartInfo("dotnet")
         {
@@ -49,14 +49,17 @@ public static class ChildProbe
         })!;
     }
 
-    private static string? Find(string project)
+    /// <summary>The program's DLL from the configuration and framework these tests were built for, so never a stale one.</summary>
+    internal static string? Find(string folder, string project)
     {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        var framework = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var dir = framework; dir is not null; dir = dir.Parent)
         {
-            var bin = Path.Combine(dir.FullName, "tests", project, "bin");
+            var bin = Path.Combine(dir.FullName, folder, project, "bin");
             if (Directory.Exists(bin))
             {
-                return Directory.EnumerateFiles(bin, project + ".dll", SearchOption.AllDirectories).FirstOrDefault();
+                var dll = Path.Combine(bin, framework.Parent!.Name, framework.Name, project + ".dll");
+                return File.Exists(dll) ? dll : null;
             }
         }
 

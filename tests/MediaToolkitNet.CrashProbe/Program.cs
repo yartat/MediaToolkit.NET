@@ -48,6 +48,9 @@ switch (scenario)
     case "mf-killed-recording":
         KilledRecording(media);
         break;
+    case "intel-driver-unload" when OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041):
+        IntelDriverUnload();
+        break;
     case "wasapi-prefill":
         WasapiPrefill();
         break;
@@ -213,6 +216,33 @@ static void PlayCall(double seconds, MediaToolkitNet.Windows.AudioStreamCategory
     }
 
     renderer.Drain();
+}
+
+// The Intel driver unloads IntelControlLib.dll with the last Direct3D 11 device and can then run its code.
+[SupportedOSPlatform("windows10.0.19041")]
+static void IntelDriverUnload()
+{
+    var intel = GpuDevice.GetAdapters().FirstOrDefault(a => a.VendorId == 0x8086);
+    if (intel is null)
+    {
+        Console.WriteLine("RESULT adapter=none");
+        return;
+    }
+
+    using (new GpuDevice(intel))
+    {
+        Console.WriteLine($"RESULT during={IsLoaded()}");
+    }
+
+    // The driver is let go of a moment after the device.
+    Thread.Sleep(2000);
+    Console.WriteLine($"RESULT after={IsLoaded()}");
+
+    static bool IsLoaded()
+    {
+        using var process = Process.GetCurrentProcess();
+        return process.Modules.Cast<ProcessModule>().Any(m => m.ModuleName.Equals("IntelControlLib.dll", StringComparison.OrdinalIgnoreCase));
+    }
 }
 
 static void WasapiPrefill()

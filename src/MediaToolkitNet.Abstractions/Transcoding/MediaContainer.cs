@@ -87,6 +87,8 @@ public static class MediaFormats
         "truehd" => MediaCodec.TrueHd,
         "mp2" => MediaCodec.Mp2,
         "mp3" => MediaCodec.Mp3,
+        "alac" => MediaCodec.Alac,
+        "wmav2" => MediaCodec.Wma,
         "vorbis" => MediaCodec.Vorbis,
         "ra_144" => MediaCodec.RealAudio,
         "pcm_u8" => MediaCodec.PcmU8,

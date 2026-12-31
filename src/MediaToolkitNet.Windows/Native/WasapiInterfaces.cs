@@ -200,6 +200,42 @@ internal unsafe partial interface IAudioClock
     int GetCharacteristics(uint* characteristics);
 }
 
+// AUDIO_EFFECT, 24 bytes.
+[StructLayout(LayoutKind.Sequential)]
+internal struct AudioEffectNative
+{
+    public Guid Id;
+    public int CanSetState;
+    public int State;
+}
+
+[GeneratedComInterface]
+[Guid("4460B3AE-4B44-4527-8676-7548A8ACD260")]
+[SupportedOSPlatform("windows")]
+internal unsafe partial interface IAudioEffectsManager
+{
+    [PreserveSig]
+    int RegisterAudioEffectsChangedNotificationCallback(void* client);
+
+    [PreserveSig]
+    int UnregisterAudioEffectsChangedNotificationCallback(void* client);
+
+    [PreserveSig]
+    int GetAudioEffects(AudioEffectNative** effects, uint* count);
+
+    [PreserveSig]
+    int SetAudioEffectState(Guid effectId, int state);
+}
+
+[GeneratedComInterface]
+[Guid("f4ae25b5-aaa3-437d-b6b3-dbbe2d0e9549")]
+[SupportedOSPlatform("windows")]
+internal partial interface IAcousticEchoCancellationControl
+{
+    [PreserveSig]
+    int SetEchoCancellationRenderEndpoint([MarshalAs(UnmanagedType.LPWStr)] string? endpointId);
+}
+
 // mmdeviceapi.h: what ActivateAudioInterfaceAsync hands back once its completion handler has run.
 [GeneratedComInterface]
 [Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D")]

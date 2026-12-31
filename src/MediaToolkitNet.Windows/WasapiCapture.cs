@@ -105,6 +105,7 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     private WasapiCapture(ComRef<IAudioClient> client, AudioFormat format, int blockAlign)
     {
         _loopback = false;
+        _countsFrames = false;
         Ole32.Initialize();
         try
         {
@@ -219,6 +220,71 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     /// <inheritdoc />
     public event AudioFrameHandler? FrameCaptured;
 
+    /// <summary>
+    /// The effects Windows and the driver have on this stream, in the order they are applied. Which there are depends on the
+    /// device and on the category of the stream (<see cref="AudioStreamCategory.Communications"/> is the one that asks for
+    /// echo and noise suppression); a device with no processing has none. Needs Windows 11.
+    /// </summary>
+    /// <exception cref="NotSupportedException">This Windows or this kind of stream has no effects manager.</exception>
+    public IReadOnlyList<AudioEffect> GetEffects()
+    {
+        using var manager = Service<IAudioEffectsManager>("audio effects manager (it needs Windows 11)");
+
+        AudioEffectNative* effects = null;
+        uint count = 0;
+        HResult.ThrowIfFailed(manager.Value.GetAudioEffects(&effects, &count), "IAudioEffectsManager::GetAudioEffects");
+        try
+        {
+            var list = new AudioEffect[count];
+            for (var i = 0; i < list.Length; i++)
+            {
+                list[i] = new AudioEffect(effects[i].Id, effects[i].State != 0, effects[i].CanSetState != 0);
+            }
+
+            return list;
+        }
+        finally
+        {
+            Ole32.CoTaskMemFree(effects);
+        }
+    }
+
+    /// <summary>Turns an effect of <see cref="GetEffects"/> on or off, when it <see cref="AudioEffect.CanSwitch"/>.</summary>
+    public void SetEffect(Guid id, bool on)
+    {
+        using var manager = Service<IAudioEffectsManager>("audio effects manager (it needs Windows 11)");
+        HResult.ThrowIfFailed(manager.Value.SetAudioEffectState(id, on ? 1 : 0), $"IAudioEffectsManager::SetAudioEffectState ({id})");
+    }
+
+    /// <summary>
+    /// Tells the echo canceller which output it has to take out of the microphone: a render device as
+    /// <see cref="WasapiDeviceEnumerator"/> lists it, or null to leave the choice to Windows.
+    /// </summary>
+    /// <exception cref="NotSupportedException">There is no echo canceller whose reference can be chosen.</exception>
+    public void SetEchoReference(string? deviceId)
+    {
+        using var control = Service<IAcousticEchoCancellationControl>("echo canceller whose reference can be chosen");
+        HResult.ThrowIfFailed(
+            control.Value.SetEchoCancellationRenderEndpoint(deviceId),
+            $"IAcousticEchoCancellationControl::SetEchoCancellationRenderEndpoint ({deviceId ?? "the default"})");
+    }
+
+    private ComRef<T> Service<T>(string what)
+        where T : class
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // E_NOINTERFACE is how a stream or a Windows without it answers.
+        var hr = Wasapi.GetService<T>(_client.Value, out var service);
+        if (hr == unchecked((int)0x80004002))
+        {
+            throw new NotSupportedException($"this stream has no {what}");
+        }
+
+        HResult.ThrowIfFailed(hr, $"IAudioClient::GetService ({what})");
+        return service;
+    }
+
     private AudioFormat Configure(AudioCaptureSettings settings)
     {
         // Loopback capture only works with the endpoint mix format, and shared
@@ -280,6 +346,9 @@ public sealed unsafe class WasapiCapture : IAudioCapture
                 return;
             }
 
+            PacketClockTime = null;
+            PacketDevicePosition = null;
+            PacketDiscontinuity = false;
             HResult.ThrowIfFailed(_client.Value.Start(), "IAudioClient::Start");
 
             _cancellation = new CancellationTokenSource();
@@ -327,6 +396,29 @@ public sealed unsafe class WasapiCapture : IAudioCapture
             _cancellation = null;
         }
     }
+
+    /// <summary>
+    /// When the first sample of the packet being delivered was recorded, on the clock of
+    /// <see cref="System.Diagnostics.Stopwatch"/>: compare it with <c>Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp())</c>
+    /// taken where a video frame arrives. Read it inside <see cref="FrameCaptured"/>; null before the first packet and when
+    /// the device could not say. <see cref="AudioFrame.Timestamp"/> only counts the samples delivered, so it falls behind
+    /// this clock by every gap.
+    /// </summary>
+    public TimeSpan? PacketClockTime { get; private set; }
+
+    private readonly bool _countsFrames = true;
+
+    /// <summary>
+    /// The device's position, in frames since the stream started, of the first sample of that packet; null for the sound of one
+    /// process, where Windows does not count. A jump of more than the packet before held is sound that was not delivered.
+    /// </summary>
+    public long? PacketDevicePosition { get; private set; }
+
+    /// <summary>
+    /// True when the device says samples were lost or left out before that packet; the first packet of a stream may say so too.
+    /// It does not say so every time: <see cref="PacketDevicePosition"/> shows the rest.
+    /// </summary>
+    public bool PacketDiscontinuity { get; private set; }
 
     private void CaptureLoop(CancellationToken token)
     {
@@ -391,13 +483,18 @@ public sealed unsafe class WasapiCapture : IAudioCapture
     private void ReadPacket(ref TimeSpan position)
     {
         HResult.ThrowIfFailed(
-            Wasapi.GetCaptureBuffer(_capture.Value, out var data, out var frames, out var flags, out _, out _),
+            Wasapi.GetCaptureBuffer(_capture.Value, out var data, out var frames, out var flags, out var devicePosition, out var clock),
             "IAudioCaptureClient::GetBuffer");
 
         try
         {
             if (frames > 0)
             {
+                // AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY is 1, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR is 4. The clock is the
+                // performance counter in units of 100 ns.
+                PacketDiscontinuity = (flags & 1) != 0;
+                PacketDevicePosition = _countsFrames ? (long)devicePosition : null;
+                PacketClockTime = (flags & 4) != 0 ? null : TimeSpan.FromTicks((long)clock);
                 Deliver(data, (int)frames, flags, position);
                 position += Format.DurationOf(frames);
             }

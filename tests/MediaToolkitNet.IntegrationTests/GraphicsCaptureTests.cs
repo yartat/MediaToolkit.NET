@@ -3,6 +3,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using FluentAssertions;
@@ -210,9 +211,27 @@ public sealed class TestWindow : IDisposable
 /// Windows.Graphics.Capture on windows this test draws itself, in colours that are known, so a frame is checked
 /// against what is on the window rather than against another capture.
 /// </summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows")]
 public unsafe class GraphicsCaptureTests
 {
+    [GraphicsCaptureFact]
+    public void AFrameSaysWhenItWasShownOnTheStopwatchClock()
+    {
+        var before = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()) - TimeSpan.FromSeconds(1);
+        using var window = new TestWindow(100, 100, 320, 200, colour: TestWindow.White);
+        using var capture = GraphicsCapture.ForWindow(window.Handle, captureCursor: false, showBorder: false);
+        TimeSpan? inside = null;
+
+        capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => inside = capture.FrameClockTime).Should().BeTrue();
+
+        var now = Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp());
+        inside.Should().NotBeNull();
+        // Windows times a window's frame by the screen refresh it is composed for, which can be a few milliseconds ahead.
+        inside!.Value.Should().BeGreaterThan(before).And.BeLessThanOrEqualTo(now + TimeSpan.FromMilliseconds(50));
+        capture.FrameClockTime.Should().Be(inside);
+    }
+
     [GraphicsCaptureFact]
     public void AWhiteWindowIsCapturedAsWhiteBgraOfItsOwnSize()
     {
@@ -425,6 +444,200 @@ public unsafe class GraphicsCaptureTests
         {
             SetCursorPos(before.X, before.Y);
         }
+    }
+
+    [GraphicsCaptureFact]
+    public void AGivenDeviceIsUsedAndOutlivesTheCapture()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.White);
+        using var device = new GpuDevice();
+
+        using (var capture = GraphicsCapture.ForWindow(device, window.Handle))
+        {
+            capture.Device.Should().BeSameAs(device);
+            capture.TryGrab(TimeSpan.FromSeconds(3), (in VideoFrame _) => { }).Should().BeTrue();
+        }
+
+        var format = new VideoFormat(64, 64, PixelFormat.Bgra32, 30);
+        var make = () => new D3D11VideoConverter(device, format, format).Dispose();
+        make.Should().NotThrow("the capture does not dispose a device it was given");
+    }
+
+    [GraphicsCaptureFact]
+    public void AnOwnDeviceIsOnTheFirstAdapter()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.White);
+        using var capture = GraphicsCapture.ForWindow(window.Handle);
+
+        capture.Device.Adapter.Luid.Should().Be(GpuDevice.GetAdapters()[0].Luid);
+    }
+
+    [NvidiaFact]
+    public void AWindowIsCapturedOnTheNvidiaAdapter()
+    {
+        using var window = new TestWindow(100, 100, 320, 200, colour: TestWindow.Orange);
+        using var device = new GpuDevice(GpuDevice.GetAdapters().First(a => a.VendorId == NvidiaFactAttribute.Vendor));
+        using var capture = GraphicsCapture.ForWindow(device, window.Handle, captureCursor: false, showBorder: false);
+
+        var (size, wrong) = GrabSized(capture, blue: 30, green: 100, red: 200);
+
+        size.Should().Be((320, 200));
+        wrong.Should().Be(0);
+    }
+
+    [GraphicsCaptureFact]
+    public void ATextureFrameHoldsTheWindow()
+    {
+        using var window = new TestWindow(100, 100, 320, 200, colour: TestWindow.Orange);
+        using var capture = GraphicsCapture.ForWindow(window.Handle, captureCursor: false, showBorder: false);
+        var size = (0, 0);
+        var wrong = -1;
+
+        var grabbed = capture.TryGrabTexture(TimeSpan.FromSeconds(3), (in GpuFrame frame) =>
+        {
+            frame.Device.Should().BeSameAs(capture.Device);
+            size = (frame.Format.Width, frame.Format.Height);
+            frame.CopyTo((in VideoFrame read) => wrong = NotOrange(read));
+        });
+
+        grabbed.Should().BeTrue();
+        size.Should().Be((320, 200));
+        wrong.Should().Be(0);
+    }
+
+    [GraphicsCaptureFact]
+    public void AnOddSizedWindowConvertsToNv12()
+    {
+        using var window = new TestWindow(100, 100, 201, 101, colour: TestWindow.Orange);
+        using var capture = GraphicsCapture.ForWindow(window.Handle, captureCursor: false, showBorder: false);
+        var output = new VideoFormat(200, 100, PixelFormat.Nv12, 30);
+        var fromTexture = -1;
+        var fromMemory = -1;
+
+        using var converter = new D3D11VideoConverter(capture.Device, capture.Format, output);
+        capture.TryGrabTexture(TimeSpan.FromSeconds(3), (in GpuFrame frame) =>
+        {
+            converter.Convert(in frame, (in GpuFrame made) => made.CopyTo((in VideoFrame read) => fromTexture = MeanLuma(read)));
+            frame.CopyTo((in VideoFrame read) =>
+                converter.Convert(read, (in GpuFrame made) => made.CopyTo((in VideoFrame again) => fromMemory = MeanLuma(again))));
+        }).Should().BeTrue();
+
+        capture.Format.Width.Should().Be(201);
+        fromTexture.Should().BeInRange(fromMemory - 3, fromMemory + 3).And.BeGreaterThan(60);
+    }
+
+    [GraphicsCaptureFact]
+    public void BothEventsGetTheSamePictureTextureFirst()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.Orange);
+        using var capture = GraphicsCapture.ForWindow(window.Handle, frameRate: 10, captureCursor: false, showBorder: false);
+        var order = new List<(string Kind, TimeSpan Time)>();
+        var both = new ManualResetEventSlim();
+        capture.FrameCaptured += (in VideoFrame frame) =>
+        {
+            lock (order)
+            {
+                order.Add(("memory", frame.Timestamp));
+            }
+
+            both.Set();
+        };
+        capture.TextureCaptured += (in GpuFrame frame) =>
+        {
+            lock (order)
+            {
+                order.Add(("texture", frame.Timestamp));
+            }
+        };
+
+        capture.Start();
+        both.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
+        capture.Stop();
+
+        lock (order)
+        {
+            order[0].Kind.Should().Be("texture");
+            order[1].Should().Be(("memory", order[0].Time));
+        }
+    }
+
+    [GraphicsCaptureFact]
+    public void TextureFramesFollowAResize()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.White);
+        using var capture = GraphicsCapture.ForWindow(window.Handle);
+        var sizes = new System.Collections.Concurrent.ConcurrentQueue<(int, int)>();
+        capture.TextureCaptured += (in GpuFrame frame) => sizes.Enqueue((frame.Format.Width, frame.Format.Height));
+
+        capture.Start();
+        SpinWait.SpinUntil(() => sizes.Contains((200, 100)), TimeSpan.FromSeconds(5));
+        window.Place(100, 100, 400, 240);
+        var resized = SpinWait.SpinUntil(() => sizes.Contains((400, 240)), TimeSpan.FromSeconds(5));
+        capture.Stop();
+
+        sizes.Should().Contain((200, 100));
+        resized.Should().BeTrue();
+    }
+
+    [GraphicsCaptureFact]
+    public void ATextureHandlerMayDisposeTheCapture()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.Orange);
+        using var device = new GpuDevice();
+        using var capture = GraphicsCapture.ForWindow(device, window.Handle, captureCursor: false, showBorder: false);
+        var wrong = -1;
+
+        capture.TryGrabTexture(TimeSpan.FromSeconds(3), (in GpuFrame frame) =>
+        {
+            capture.Dispose();
+            frame.CopyTo((in VideoFrame read) => wrong = NotOrange(read));
+        }).Should().BeTrue();
+
+        wrong.Should().Be(0);
+    }
+
+    [GraphicsCaptureFact]
+    public void ATextureCannotBeGrabbedWhileTheCaptureRuns()
+    {
+        using var window = new TestWindow(100, 100, 200, 100, colour: TestWindow.White);
+        using var capture = GraphicsCapture.ForWindow(window.Handle);
+        capture.Start();
+
+        var act = () => capture.TryGrabTexture(TimeSpan.FromSeconds(1), (in GpuFrame _) => { });
+
+        act.Should().Throw<InvalidOperationException>();
+    }
+
+    private static int NotOrange(in VideoFrame frame)
+    {
+        var data = frame.GetPlane(0);
+        var stride = frame.Stride(0);
+        var wrong = 0;
+        for (var y = 0; y < frame.Format.Height; y++)
+        {
+            for (var x = 0; x < frame.Format.Width; x++)
+            {
+                var p = (y * stride) + (x * 4);
+                if (data[p] != 30 || data[p + 1] != 100 || data[p + 2] != 200 || data[p + 3] != 255)
+                {
+                    wrong++;
+                }
+            }
+        }
+
+        return wrong;
+    }
+
+    private static int MeanLuma(in VideoFrame frame)
+    {
+        var plane = frame.GetPlane(0);
+        var sum = 0L;
+        foreach (var value in plane)
+        {
+            sum += value;
+        }
+
+        return (int)(sum / plane.Length);
     }
 
     [GraphicsCaptureFact]

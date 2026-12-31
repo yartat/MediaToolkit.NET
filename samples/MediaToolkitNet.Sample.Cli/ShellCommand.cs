@@ -3,6 +3,8 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 #endregion
 
+using System.Runtime.Versioning;
+using MediaToolkitNet.Abstractions.Formats;
 using MediaToolkitNet.Abstractions.Frames;
 using MediaToolkitNet.Windows;
 
@@ -16,7 +18,7 @@ internal static class ShellCommand
                                        get the thumbnail Explorer shows, or the icon with --icon when there is none (Windows only)
           image <in> <out> [width] [height] [--quality n]
                                        convert a picture with the Windows Imaging Component; 0 or nothing keeps the
-                                       proportion, --quality is for JPEG, 1 to 100 (Windows only)
+                                       proportion, --quality is for JPEG, 1 to 100; a .gif gets every frame (Windows only)
 
         """;
 
@@ -74,6 +76,11 @@ internal static class ShellCommand
             return 2;
         }
 
+        if (Path.GetExtension(rest[2]).Equals(".gif", StringComparison.OrdinalIgnoreCase))
+        {
+            return Animate(rest[1], rest[2], width, height);
+        }
+
         ImageFiles.Read(
             rest[1],
             (in VideoFrame frame) =>
@@ -87,6 +94,50 @@ internal static class ShellCommand
             },
             width,
             height);
+        return 0;
+    }
+
+    // Every frame of the input into a GIF. A frame's time is known once the next one, or the end, is.
+    [SupportedOSPlatform("windows")]
+    private static int Animate(string input, string output, int width, int height)
+    {
+        using var gif = new GifWriter(output);
+        byte[]? held = null;
+        VideoFormat format = default;
+        var since = TimeSpan.Zero;
+        var count = 0;
+
+        unsafe void Add(TimeSpan until)
+        {
+            fixed (byte* data = held)
+            {
+                var frame = new VideoFrame(format, since, data, format.Width * 4);
+
+                // Still pictures have no times of their own.
+                var shown = until - since;
+                gif.Add(in frame, shown >= TimeSpan.FromMilliseconds(10) ? shown : TimeSpan.FromMilliseconds(500));
+                count++;
+            }
+        }
+
+        var length = ImageFiles.ReadFrames(
+            input,
+            (in VideoFrame frame) =>
+            {
+                if (held is not null && OperatingSystem.IsWindows())
+                {
+                    Add(frame.Timestamp);
+                }
+
+                (format, since) = (frame.Format, frame.Timestamp);
+                held = new byte[format.Width * format.Height * 4];
+                frame.CopyPlaneTo(0, held);
+            },
+            width,
+            height);
+        Add(length);
+        gif.Finish();
+        Console.WriteLine($"{count} frame(s) -> {output}, {new FileInfo(output).Length} bytes");
         return 0;
     }
 

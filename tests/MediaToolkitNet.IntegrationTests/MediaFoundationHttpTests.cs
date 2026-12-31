@@ -138,6 +138,7 @@ internal sealed class LocalHttpFile : IDisposable
 }
 
 /// <summary>Media Foundation reading a file over HTTP: the prober, the transcoder and the player.</summary>
+[Collection(RealOutputCollection.Name)]
 [SupportedOSPlatform("windows10.0.19041")]
 public class MediaFoundationHttpTests
 {
@@ -225,7 +226,16 @@ public class MediaFoundationHttpTests
         player.CanSeek.Should().BeTrue();
         player.Seek(TimeSpan.FromSeconds(1.2));
         player.Play();
-        Thread.Sleep(600);
+        // A slow machine takes longer than any fixed pause to have the rest of the file and show a picture.
+        SpinWait.SpinUntil(
+            () =>
+            {
+                lock (first)
+                {
+                    return first.Count > 0;
+                }
+            },
+            TimeSpan.FromSeconds(10));
 
         lock (first)
         {
